@@ -14,12 +14,7 @@ export function baseOptions(): BaseLayoutProps {
             height={28}
             className="rounded-lg ring-1 ring-fd-border"
           />
-          <span className="tracking-tight">
-            {appName.replace(' 中文文档', '')}
-            <span className="ml-1.5 rounded border border-fd-border px-1 py-0.5 align-middle text-[10px] font-medium text-fd-muted-foreground">
-              中文
-            </span>
-          </span>
+          <span className="tracking-tight">{appName}</span>
         </span>
       ),
       url: '/',

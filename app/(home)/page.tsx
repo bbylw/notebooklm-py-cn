@@ -177,7 +177,7 @@ export default function HomePage() {
                 <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-400 opacity-60" />
                 <span className="relative inline-flex size-2 rounded-full bg-emerald-400" />
               </span>
-              v0.8.7 · 与上游同步 · 社区中文文档
+              v0.8.7 · 与上游同步 · 社区文档
             </div>
 
             <h1 className="animate-fade-up delay-1 mt-6 text-3xl font-bold leading-[1.15] tracking-tight text-fd-foreground sm:text-4xl lg:text-[3rem]">
@@ -523,7 +523,7 @@ export default function HomePage() {
             Documentation
           </div>
           <h2 className="mt-3 text-3xl font-bold tracking-tight text-fd-foreground sm:text-4xl">
-            完整中文文档
+            完整文档
           </h2>
           <p className="mt-4 text-fd-muted-foreground">
             从安装认证到 Python API、CLI、MCP 与故障排除，对齐上游 v0.8.7。
@@ -597,10 +597,10 @@ export default function HomePage() {
           <div className="max-w-sm">
             <div className="flex items-center gap-2 text-sm font-semibold text-fd-foreground">
               <img src="/logo.png" alt="" className="size-6 rounded-md" />
-              notebooklm-py 中文文档
+              notebooklm-py 文档
             </div>
             <p className="mt-3 text-xs leading-relaxed text-fd-muted-foreground">
-              本站是社区维护的中文文档，内容跟随上游仓库更新。notebooklm-py
+              本站是社区维护的文档，内容跟随上游仓库更新。notebooklm-py
               使用未公开的 Google API，请自行评估使用风险。
             </p>
             <a
@@ -680,7 +680,7 @@ export default function HomePage() {
 
         <div className="border-t border-fd-border/60">
           <div className="mx-auto flex w-full max-w-6xl flex-col gap-2 px-6 py-5 text-xs text-fd-muted-foreground sm:flex-row sm:items-center sm:justify-between">
-            <span>© {new Date().getFullYear()} notebooklm-py-cn · 社区中文文档</span>
+            <span>© {new Date().getFullYear()} notebooklm-py-cn · 社区文档</span>
             <span className="inline-flex items-center gap-1.5">
               <Globe className="size-3.5" /> notebooklm.ndjp.net
             </span>

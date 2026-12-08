@@ -1,4 +1,4 @@
-export const appName = 'NotebookLM-Py 中文文档';
+export const appName = 'NotebookLM-Py';
 export const docsRoute = '/docs';
 
 export const gitConfig = {
