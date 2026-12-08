@@ -1,0 +1,378 @@
+---
+title: Studio 产物与下载
+description: 生成音频、视频、幻灯片、测验、闪卡、信息图、报告、数据表与思维导图，并下载或导出结果。
+---
+
+`client.artifacts` 负责 Studio 产物的生成、轮询、重命名、重试、下载与导出。除 `generate_mind_map()` 返回 `MindMapResult` 外，生成方法都返回 `GenerationStatus`；生成是异步任务，需要再等待完成。
+
+## 生成方法
+
+| 方法 | 关键参数 | 返回 |
+| --- | --- | --- |
+| `generate_audio(...)` | `source_ids`、`language`、`instructions`、`audio_format`、`audio_length`、`later` | `GenerationStatus` |
+| `generate_video(...)` | `source_ids`、`language`、`instructions`、`video_format`、`video_style`、`style_prompt`、`later` | `GenerationStatus` |
+| `generate_cinematic_video(...)` | `source_ids`、`language`、`instructions` | `GenerationStatus` |
+| `generate_report(...)` | `report_format`、`source_ids`、`language`、`custom_prompt`、`extra_instructions`、`later` | `GenerationStatus` |
+| `generate_study_guide(...)` | `source_ids`、`language`、`extra_instructions`、`later` | `GenerationStatus` |
+| `generate_quiz(...)` | `source_ids`、`instructions`、`quantity`、`difficulty`、`language`、`question_types`、`include_images`、`later` | `GenerationStatus` |
+| `generate_flashcards(...)` | `source_ids`、`instructions`、`quantity`、`difficulty`、`language`、`include_images`、`later` | `GenerationStatus` |
+| `generate_slide_deck(...)` | `source_ids`、`language`、`instructions`、`slide_format`、`slide_length`、`later` | `GenerationStatus` |
+| `generate_infographic(...)` | `source_ids`、`language`、`instructions`、`orientation`、`detail_level`、`style`、`later` | `GenerationStatus` |
+| `generate_data_table(...)` | `source_ids`、`language`、`instructions` | `GenerationStatus` |
+| `generate_mind_map(...)` | `source_ids`、`language`、`instructions` | `MindMapResult` |
+| `revise_slide(notebook_id, artifact_id, slide_index, prompt)` | `str, str, int, str` | `GenerationStatus` |
+| `suggest_reports(notebook_id)` | `str` | `list[ReportSuggestion]` |
+
+完整签名要点：
+
+```python
+async def generate_audio(
+    notebook_id: str,
+    source_ids: list[str] | None = None,
+    language: str | None = "en",
+    instructions: str | None = None,
+    audio_format: AudioFormat | None = None,
+    audio_length: AudioLength | None = None,
+    *,
+    later: bool = False,
+) -> GenerationStatus: ...
+
+async def generate_video(
+    notebook_id: str,
+    source_ids: list[str] | None = None,
+    language: str | None = "en",
+    instructions: str | None = None,
+    video_format: VideoFormat | None = None,
+    video_style: VideoStyle | None = None,
+    style_prompt: str | None = None,
+    *,
+    later: bool = False,
+) -> GenerationStatus: ...
+
+async def generate_report(
+    notebook_id: str,
+    report_format: ReportFormat = ReportFormat.BRIEFING_DOC,
+    source_ids: list[str] | None = None,
+    language: str | None = "en",
+    custom_prompt: str | None = None,
+    extra_instructions: str | None = None,
+    *,
+    later: bool = False,
+) -> GenerationStatus: ...
+
+async def generate_quiz(
+    notebook_id: str,
+    source_ids: list[str] | None = None,
+    instructions: str | None = None,
+    quantity: QuizQuantity | None = None,
+    difficulty: QuizDifficulty | None = None,
+    *,
+    later: bool = False,
+    language: str | None = None,
+    question_types: list[QuizQuestionType] | None = None,
+    include_images: bool | None = None,
+) -> GenerationStatus: ...
+```
+
+`generate_flashcards()` 与 `generate_quiz()` 的参数形状相同，只是没有 `question_types`。`generate_slide_deck()` 使用 `slide_format` 与 `slide_length`；`generate_infographic()` 使用 `orientation`、`detail_level` 与 `style`。
+
+### 音频与视频
+
+```python
+from notebooklm import AudioFormat, AudioLength, VideoFormat, VideoStyle
+
+status = await client.artifacts.generate_audio(
+    nb_id,
+    source_ids=None,
+    instructions="重点讨论反对意见",
+    audio_format=AudioFormat.DEEP_DIVE,
+    audio_length=AudioLength.DEFAULT,
+    language="zh_Hans",
+)
+
+status = await client.artifacts.generate_video(
+    nb_id,
+    instructions="面向新员工",
+    video_format=VideoFormat.EXPLAINER,
+    video_style=VideoStyle.WHITEBOARD,
+    language="zh_Hans",
+)
+```
+
+`VideoFormat.SHORT` 是固定样式的竖屏短视频，不能同时指定 `video_style`。电影感视频使用独立的 `generate_cinematic_video()`，不接受 `later=True`。
+
+### 报告、测验与闪卡
+
+```python
+from notebooklm import (
+    QuizDifficulty,
+    QuizQuantity,
+    QuizQuestionType,
+    ReportFormat,
+)
+
+status = await client.artifacts.generate_report(
+    nb_id,
+    report_format=ReportFormat.STUDY_GUIDE,
+    extra_instructions="加入术语表",
+)
+
+status = await client.artifacts.generate_quiz(
+    nb_id,
+    quantity=QuizQuantity.MORE,
+    difficulty=QuizDifficulty.MEDIUM,
+    question_types=[
+        QuizQuestionType.MULTIPLE_CHOICE,
+        QuizQuestionType.SHORT_ANSWER,
+    ],
+    include_images=False,
+)
+
+status = await client.artifacts.generate_flashcards(
+    nb_id,
+    quantity=QuizQuantity.STANDARD,
+    difficulty=QuizDifficulty.EASY,
+)
+```
+
+`quantity=None` 与 `difficulty=None` 会分别解析为 `QuizQuantity.STANDARD` 与 `QuizDifficulty.MEDIUM` 并显式发送，而不是交给服务端选择。`question_types` 给定时必须非空；Android 后端不支持该过滤，除非传入全部类型，否则抛出 `UnsupportedOperationError`。`language` 必须是字符串或 `None`，`include_images` 必须是 `bool` 或 `None`。
+
+### 幻灯片与信息图
+
+```python
+from notebooklm import (
+    InfographicDetail,
+    InfographicOrientation,
+    SlideDeckFormat,
+    SlideDeckLength,
+)
+
+status = await client.artifacts.generate_slide_deck(
+    nb_id,
+    slide_format=SlideDeckFormat.DETAILED_DECK,
+    slide_length=SlideDeckLength.SHORT,
+    language="zh_Hans",
+)
+
+# 已完成幻灯片中的单页修改
+status = await client.artifacts.revise_slide(
+    nb_id,
+    artifact_id=status.task_id,
+    slide_index=2,
+    prompt="把这一页改成对比表格",
+)
+
+status = await client.artifacts.generate_infographic(
+    nb_id,
+    orientation=InfographicOrientation.LANDSCAPE,
+    detail_level=InfographicDetail.DETAILED,
+)
+```
+
+### 报告、表格与延迟生成
+
+```python
+# 延迟生成：服务端会在数小时后选择时间执行，返回状态为 scheduled。
+status = await client.artifacts.generate_report(nb_id, later=True)
+assert status.is_scheduled
+```
+
+`later=True` 是 `generate_audio`、`generate_video`、`generate_report`、`generate_study_guide`、`generate_quiz`、`generate_flashcards`、`generate_infographic` 与 `generate_slide_deck` 的仅关键字参数。延迟任务仍受账户配额与功能可用性约束，不会自动改为立即生成。
+
+<Callout type="warn" title="数据表生成已不可用">
+  NotebookLM Studio 不再支持创建新的 Data Table。`generate_data_table()` 会在请求后端之前发出 `UserWarning`；已有数据表仍可列出与下载。
+</Callout>
+
+## 思维导图
+
+`artifacts.generate_mind_map()` 生成**笔记式**思维导图并保存为笔记，返回 `MindMapResult`，其中 `mind_map` 是解析后的树，`note_id` 是保存的笔记 ID：
+
+```python
+result = await client.artifacts.generate_mind_map(nb_id, instructions="按章节组织")
+print(result.note_id)
+print(result.mind_map)
+```
+
+需要统一操作两种思维导图（笔记式与交互式 Studio 产物）时使用 `client.mind_maps`：
+
+```python
+from notebooklm import MindMapKind
+
+mm = await client.mind_maps.generate(
+    nb_id,
+    kind=MindMapKind.INTERACTIVE,
+    instructions="聚焦核心概念",
+    wait=True,
+)
+tree = await client.mind_maps.get_tree(nb_id, mm.id, kind=mm.kind)
+
+await client.mind_maps.rename(nb_id, mm.id, "概念图", kind=mm.kind)
+await client.mind_maps.delete(nb_id, mm.id, kind=mm.kind)
+```
+
+`generate(..., wait=True)` 对两种类型都会在返回前填充 `tree`。交互式生成返回 `CREATE_ARTIFACT` 空结果时抛出 `ArtifactFeatureUnavailableError`；`failure_policy="raise"` 可让等待中的失败或移除在读取树之前抛出 `ArtifactNotReadyError`。
+
+## 等待完成
+
+```python
+async def wait_for_completion(
+    notebook_id: str,
+    task_id: str,
+    initial_interval: float = 2.0,
+    max_interval: float = 10.0,
+    timeout: float = 300.0,
+    max_not_found: int = 5,
+    min_not_found_window: float = 10.0,
+    on_status_change: Callable[[GenerationStatus], object] | None = None,
+) -> GenerationStatus: ...
+```
+
+```python
+from notebooklm import ArtifactTimeoutError
+
+status = await client.artifacts.generate_audio(nb_id)
+
+try:
+    final = await client.artifacts.wait_for_completion(
+        nb_id,
+        status.task_id,
+        timeout=1200,
+        initial_interval=5,
+        on_status_change=lambda s: print(s.status),
+    )
+except ArtifactTimeoutError as exc:
+    print(exc.stalled_phase, exc.last_status, exc.status_history)
+    raise
+
+if final.is_complete:
+    path = await client.artifacts.download_audio(nb_id, "podcast.m4a")
+    print(f"Saved to: {path}")
+```
+
+媒体任务需要更长的超时预算：音频建议 1200 秒，视频 1800 秒，电影感视频 3600 秒。`max_not_found` 与 `min_not_found_window` 已弃用且被忽略，请使用 `timeout` 限定等待。
+
+对同一个 `(notebook_id, task_id)` 的并发等待会共享一个轮询循环：第一个调用者是 leader，其他调用者附着到结果而不再发起额外读取。取消只影响被取消的调用者，不会停止共享轮询；leader 的间隔与超时参数生效，follower 的参数被忽略。
+
+`status="not_found"` 表示产物暂时不在列表中，等待器会继续轮询原 ID，直到重新出现、明确失败或超时。它不会推断为已删除，也不会用同类的已完成产物替代。
+
+## 下载
+
+| 方法 | 参数 | 输出 |
+| --- | --- | --- |
+| `download_audio(notebook_id, output_path, artifact_id=None)` | `str, str, str` | `.m4a`（`audio/mp4`） |
+| `download_video(notebook_id, output_path, artifact_id=None)` | `str, str, str` | MP4 |
+| `download_infographic(notebook_id, output_path, artifact_id=None)` | `str, str, str` | PNG |
+| `download_slide_deck(notebook_id, output_path, artifact_id=None, output_format="pdf")` | `str, str, str, str` | PDF 或 PPTX |
+| `download_report(notebook_id, output_path, artifact_id=None)` | `str, str, str` | Markdown |
+| `download_mind_map(notebook_id, output_path, artifact_id=None)` | `str, str, str` | JSON |
+| `download_data_table(notebook_id, output_path, artifact_id=None)` | `str, str, str` | CSV |
+| `download_quiz(notebook_id, output_path, artifact_id=None, output_format="json")` | `str, str, str, str` | JSON / Markdown / HTML |
+| `download_flashcards(notebook_id, output_path, artifact_id=None, output_format="json")` | `str, str, str, str` | JSON / Markdown / HTML |
+
+```python
+path = await client.artifacts.download_audio(nb_id, "podcast.m4a")
+path = await client.artifacts.download_audio(nb_id, "podcast.m4a", artifact_id="abc123")
+
+path = await client.artifacts.download_video(nb_id, "video.mp4")
+path = await client.artifacts.download_infographic(nb_id, "infographic.png")
+
+path = await client.artifacts.download_slide_deck(nb_id, "slides.pdf")
+path = await client.artifacts.download_slide_deck(nb_id, "slides.pptx", output_format="pptx")
+
+path = await client.artifacts.download_report(nb_id, "study-guide.md")
+path = await client.artifacts.download_mind_map(nb_id, "concept-map.json")
+path = await client.artifacts.download_data_table(nb_id, "data.csv")
+
+path = await client.artifacts.download_quiz(nb_id, "quiz.json")
+path = await client.artifacts.download_quiz(nb_id, "quiz.md", output_format="markdown")
+
+path = await client.artifacts.download_flashcards(nb_id, "cards.json")
+path = await client.artifacts.download_flashcards(nb_id, "cards.md", output_format="markdown")
+```
+
+省略 `artifact_id` 时，各后端会按该类型的既有选择顺序挑选产物。思维导图 JSON 的结构为 `{"name": ..., "children": [...]}`；数据表 CSV 使用带 BOM 的 UTF-8 编码以便 Excel 打开；报告下载会从 Briefing Doc、Study Guide、Blog Post 等类型中提取 Markdown 正文。
+
+## 导出到 Google Docs / Sheets
+
+| 方法 | 参数 | 返回 |
+| --- | --- | --- |
+| `export_report(notebook_id, artifact_id, title="Export", export_type=ExportType.DOCS)` | `str, str, str, ExportType` | `Any` |
+| `export_data_table(notebook_id, artifact_id, title="Export")` | `str, str, str` | `Any` |
+| `export(notebook_id, artifact_id=None, title="Export", export_type=ExportType.DOCS, *, content=None)` | `str, str \| None, str, ExportType, str \| None` | `Any` |
+
+```python
+from notebooklm import ExportType
+
+result = await client.artifacts.export_report(
+    nb_id,
+    artifact_id="report_123",
+    title="简报文档",
+    export_type=ExportType.DOCS,
+)
+print(result)
+
+result = await client.artifacts.export_data_table(
+    nb_id,
+    artifact_id="table_456",
+    title="研究数据",
+)
+
+result = await client.artifacts.export(
+    nb_id,
+    content="# 直接导出的 Markdown",
+    title="内联内容",
+    export_type=ExportType.SHEETS,
+)
+```
+
+`export()` 的 `artifact_id=` 与 `content=` 必须且只能提供一个；两者都传或都不传会抛出 `ValidationError`。
+
+## 重试、批量与错误处理
+
+`retry_failed()` 在原产物上重新生成，保留同一个 `artifact_id` 作为任务 ID：
+
+```python
+from notebooklm import RateLimitError
+from notebooklm.artifacts import with_rate_limit_retry
+
+status = await client.artifacts.retry_failed(nb_id, failed_artifact_id)
+final = await client.artifacts.wait_for_completion(nb_id, status.task_id)
+
+# retry_failed 在同步拒绝时抛出 RateLimitError；辅助函数会退避并重试。
+status = await with_rate_limit_retry(
+    lambda: client.artifacts.retry_failed(nb_id, failed_artifact_id),
+    max_retries=3,
+)
+```
+
+生成方法本身不会自动重试 429。需要时使用 `with_rate_limit_retry()` 包装任意返回 `GenerationStatus` 的生成调用：
+
+```python
+status = await with_rate_limit_retry(
+    lambda: client.artifacts.generate_audio(nb_id, instructions="聚焦结论"),
+    max_retries=3,
+)
+```
+
+并发生成多个产物时，分别保存任务 ID，并独立等待：
+
+```python
+import asyncio
+
+audio = await client.artifacts.generate_audio(nb_id)
+report = await client.artifacts.generate_report(nb_id)
+
+results = await asyncio.gather(
+    client.artifacts.wait_for_completion(nb_id, audio.task_id, timeout=1200),
+    client.artifacts.wait_for_completion(nb_id, report.task_id, timeout=900),
+    return_exceptions=True,
+)
+
+for result in results:
+    if isinstance(result, Exception):
+        print(f"生成失败或超时：{result}")
+    elif result.is_complete:
+        print("完成", result.task_id)
+```
+
+常见异常包括 `ArtifactTimeoutError`（等待超时，子类区分排队与生成阶段）、`ArtifactFeatureUnavailableError`（后端接受 RPC 但没有创建任务）、`ArtifactNotFoundError`（请求的产物 ID 不在列表中）与 `RateLimitError`（配额或速率限制）。状态与枚举的完整定义见[数据类型与枚举](/docs/python-api/types)。

@@ -1,0 +1,262 @@
+---
+title: 深度研究
+description: 使用 fast/deep 网络研究、Drive 研究、自动导入与引用筛选，为笔记本批量补充来源。
+---
+
+研究（Research）让 NotebookLM 自己检索网络或 Google Drive，把找到的来源批量加入笔记本。它适合在已有起点来源之后扩大覆盖面，也适合把“找资料”这一步从对话中剥离出来交给子代理执行。
+
+本页覆盖启动、监控、导入与超时策略。来源的通用维护见[来源管理](/docs/guides/sources)，生成见[内容生成](/docs/guides/generation)。
+
+## 两种研究模式
+
+| 维度 | `fast`（默认） | `deep` |
+| --- | --- | --- |
+| 耗时 | 通常数秒 | 常见数分钟，线上样本可达 374 秒 |
+| 输出 | 排序后的来源列表与概述 | 来源列表、报告 Markdown，以及报告引用 |
+| 搜索范围 | `--from web` 或 `--from drive` | **仅** `--from web` |
+| 引用筛选 | 支持 `--cited-only`（无报告时回退） | 报告引用与 `--cited-only` 配合最有效 |
+
+`--mode deep --from drive` 会被后端拒绝，并抛出 `ValidationError("Deep Research only supports Web sources.")`。Drive 研究请使用 `fast`。
+
+## 启动研究：`source add-research`
+
+```bash
+notebooklm source add-research [query] [OPTIONS]
+```
+
+| 选项 | 说明 |
+| --- | --- |
+| `-n, --notebook ID` | 目标笔记本；未指定时使用当前上下文 |
+| `--mode [fast\|deep]` | 研究深度，默认 `fast` |
+| `--from [web\|drive]` | 搜索来源，默认 `web` |
+| `--import-all` | 研究完成后自动导入全部来源（仅阻塞模式有意义） |
+| `--cited-only` | 与 `--import-all` 配合，只导入被报告引用的来源 |
+| `--no-wait` | 启动后立即返回，不等待完成 |
+| `--timeout SECONDS` | 每个阶段的秒数预算，默认 1800 |
+| `--prompt-file PATH` | 从文件读取查询，`-` 表示 stdin |
+
+`--timeout` 的语义需要特别注意：它同时用于（a）研究完成轮询循环，以及（b）在 `--import-all` 结果未知时进行有界的只读候选检查。两个阶段各自获得完整预算，因此最坏总耗时可达该值的 2 倍。导入变更本身只发送一次。旧版本把内联轮询硬编码为 5 分钟，导致耗时更长的深度研究被静默放弃，并在 NotebookLM 网页留下“Add sources?”弹窗；深度研究应主动调大该值。
+
+### 示例
+
+```bash
+# 快速网络研究（阻塞）
+notebooklm source add-research "Quantum computing basics"
+
+# Drive 研究（仅 fast）
+notebooklm source add-research "Project Alpha" --from drive
+
+# 面向 agent 的非阻塞深度研究（仅 web）
+notebooklm source add-research "AI safety papers" --mode deep --no-wait
+
+# 只导入被报告引用的来源，收紧相关性
+notebooklm source add-research "topic" --import-all --cited-only
+
+# 大型结果集，放宽导入阶段预算
+notebooklm source add-research "AI papers" --mode deep --import-all --timeout 3600
+
+# 从文件或 stdin 读取长查询
+notebooklm source add-research --prompt-file research_query.txt --mode deep
+echo "very long query..." | notebooklm source add-research --prompt-file -
+```
+
+<Callout type="info" title="研究是异步任务">
+即使不加 `--no-wait`，研究本身也是服务端任务，`add-research` 只是替你轮询。需要精细控制时，用 `--no-wait` 启动，再用 `research status`、`research wait` 或 `research import` 分步推进。
+</Callout>
+
+## 监控与管理：`research` 子命令
+
+| 命令 | 作用 | 关键选项 |
+| --- | --- | --- |
+| `research discover [QUERY]` | 一次同步调用完成网络发现（约 8 秒） | `--mode {default,raw,curious,curious_raw}` |
+| `research status` | 非阻塞查看状态 | `--run-id` / `--task-id` |
+| `research wait` | 阻塞到完成 | `--run-id`、`--timeout`（默认 1800）、`--interval`（默认 5）、`--import-all`、`--cited-only` |
+| `research import` | 导入已完成运行的来源，**不等待运行结束** | `--run-id`、`--cited-only`、`--timeout`、`--max-sources`、`--allow-duplicate` |
+| `research cancel RUN_ID` | 取消进行中的运行 | 无额外选项 |
+
+所有子命令都接受 `-n/--notebook` 与 `--json`。
+
+### `research discover`
+
+`discover` 不像 `add-research` 那样启动后台任务，而是在单次往返中返回排序后的来源与后端概述，因此适合“先看看有什么”的轻量场景。该调用同样会被记录为一次已完成运行，所以返回的 `task_id` 可以继续用于 `research import` 或 `research cancel`。
+
+```bash
+notebooklm research discover "history of the transistor"
+notebooklm research discover --mode curious
+notebooklm research discover "quantum error correction" --json
+```
+
+`curious` 与 `curious_raw` 会让后端自行挑选主题，此时可以省略 `QUERY`；`default` 与 `raw` 需要非空查询。未知模式或空查询会抛出 `ValidationError`。
+
+### `research status`
+
+```bash
+notebooklm research status
+notebooklm research status --run-id <run_id>
+notebooklm research status --json
+```
+
+可能的状态包括：没有研究在运行、研究进行中、研究已完成。已完成时会显示查询、来源与摘要；失败时会给出原因与修复提示（例如空 Drive 搜索会建议精确文件名或文档 ID，空网络搜索会建议放宽查询）。
+
+当同一笔记本存在多个历史运行时，应始终传入 `--run-id`。省略它保留的是笔记本级“最新任务”行为，在多个任务并行时可能指向错误的那一个。
+
+### `research wait`
+
+```bash
+notebooklm research wait
+notebooklm research wait --run-id <run_id>
+notebooklm research wait --timeout 600
+notebooklm research wait --import-all
+notebooklm research wait --import-all --cited-only
+notebooklm research wait --json --import-all
+```
+
+默认超时 1800 秒、轮询间隔 5 秒。深度研究经常超过旧的 300 秒默认值，线上样本为 374 秒、`research_deep_poll_long` 回放为 358 秒；快速研究通常在数秒内完成。带 `--import-all` 时，轮询循环与结果未知后的有界只读候选检查各自拥有完整预算，导入变更只发送一次。
+
+轮询会固定首次发现的 `task_id`，后续轮询复用它，避免同一笔记本内并行的多个研究任务串线。未固定且存在多个可见任务时会抛出 `AmbiguousResearchTaskError`；超时则抛出 `ResearchTimeoutError`（同时是 `WaitTimeoutError` 与内置 `TimeoutError`）。
+
+### `research import`
+
+`import` 是 `research wait --import-all` 的对应物：它**从不等待运行结束**。若运行仍在进行、失败或没有找到任何来源，命令会以退出码 `1` 说明原因，而不是开始轮询。
+
+```bash
+# 导入笔记本当前已完成的运行
+notebooklm research import
+
+# 固定某次运行，只取被引用的来源
+notebooklm research import --run-id <run_id> --cited-only
+
+# 限制数量并输出 JSON，便于 agent 处理
+notebooklm research import --max-sources 10 --json
+```
+
+选项细节：
+
+- `--run-id`：省略时使用笔记本唯一的运行；存在多个运行时会报错而不是猜测，请先通过 `research status` 取得 ID。
+- `--cited-only`：只导入报告明确引用的来源。若没有任何引用能解析，则回退为全部来源，JSON 中的 `cited_only_fallback` 会说明实际走了哪条路径。
+- `--timeout`：结果未知后的只读候选检查预算，默认 1800 秒；导入变更永远不会重试。
+- `--max-sources N`：在 `--cited-only` 收窄**之后**再限制数量。
+- `--allow-duplicate`：重新添加 URL 已存在于笔记本的来源。
+
+导入是幂等的，但有两个明确限制：去重按 URL 与导入前快照比对，深度研究的**报告行没有 URL**，因此每次导入都会重新添加；如果快照调用本身失败，过滤会被完全跳过，导入仍会继续。中断导入后，重新运行前应先检查 `source list`，不要假设重跑一定没有副作用。
+
+### `research cancel`
+
+```bash
+notebooklm research cancel <run_id>
+notebooklm research cancel <run_id> --json
+```
+
+取消是 fire-and-forget：服务端既不返回成功也不校验运行 ID，因此命令无法确认取消是否生效。请随后执行 `research status`，被取消的进行中运行会显示为 `failed`。
+
+`RUN_ID` 是轮询层的 ID，即 `research status` 显示的 `task_id`。对**深度**研究，它是 `source add-research` 返回的 `report_id`，而不是深度启动时的 `task_id`（后者是 sessionId，用它取消不会有任何效果）。
+
+## 深度研究工作流
+
+### 阻塞模式
+
+适合交互式会话或可以接受长时间等待的脚本：
+
+```bash
+# 1. 创建并选中笔记本
+notebooklm create "Climate Change Research" --use --json
+
+# 2. 添加一个起点来源
+notebooklm source add "https://en.wikipedia.org/wiki/Climate_change"
+
+# 3. 深度研究并自动导入（--import-all 的预算默认 1800 秒）
+notebooklm source add-research "climate change policy 2024" --mode deep --import-all
+
+# 4. 基于扩充后的来源生成播客
+notebooklm generate audio "Focus on policy solutions" --format debate --wait
+
+# 5. 下载结果
+notebooklm download audio ./climate-podcast.m4a
+```
+
+### 非阻塞 + 子代理模式
+
+LLM agent 常因工具调用超时而中断，推荐把等待放进独立子代理：
+
+```bash
+# 1. 创建并选中笔记本
+notebooklm create "Climate Change Research" --use
+
+# 2. 添加初始来源
+notebooklm source add "https://en.wikipedia.org/wiki/Climate_change"
+
+# 3. 启动深度研究，立即返回
+notebooklm source add-research "climate change policy 2024" --mode deep --no-wait
+
+# 4. 在子代理中等待并导入（阻塞直到完成）
+notebooklm research wait --import-all
+
+# 5. 主流程继续做生成
+```
+
+启动命令会返回任务标识。若笔记本上可能存在多个并行研究（web 与 drive、fast 与 deep），把该标识传给 `research wait --run-id`，确保等待的是预期任务。
+
+### 自管轮询节奏
+
+如果不想阻塞，也不想使用 `--import-all`，可以自己掌握节奏：
+
+```bash
+notebooklm source add-research "AI safety" --mode deep --no-wait
+notebooklm research status        # 你的循环，你的间隔
+notebooklm research import        # 完成后导入并返回
+```
+
+`research status` 是单次只读检查，适合放进调度器或 agent 循环；确认状态为已完成后再执行 `research import`，可以避免把“等待”和“导入”耦合在同一个长调用里。
+
+## 引用来源筛选
+
+`--cited-only` 依据深度研究报告中的引用 URL 过滤来源，适合在结果集很大时只保留报告真正用到的材料。相关规则：
+
+- 引用匹配前会做 URL 归一化，避免协议、尾斜杠等差异造成漏配。
+- 没有任何引用能解析时回退为全部来源，`cited_only_fallback` 会标明发生了回退。
+- `--max-sources` 在引用筛选之后应用，因此“10 条被引用来源”是最终上限，而不是先截断再筛选。
+- 报告行（类型 5）没有 URL，不会被 URL 去重命中，重复导入时会出现。
+
+Python 中可以用纯函数先检查筛选结果：
+
+```python
+from notebooklm.research import select_cited_sources
+
+status = await client.research.wait_for_completion(notebook_id, task_id=task_id)
+selection = select_cited_sources(status.sources, status.report)
+
+print(f"Total sources: {len(status.sources)}")
+print(f"Cited sources: {len(selection.sources)}")
+
+await client.research.import_sources(
+    notebook_id,
+    task_id,
+    list(selection.sources),
+)
+```
+
+Python API 的对应方法：
+
+| 方法 | 说明 |
+| --- | --- |
+| `client.research.start(nb_id, query, source="web", mode="fast")` | 启动研究，返回 `ResearchStart` |
+| `client.research.discover(nb_id, query, mode="default")` | 同步发现，返回已完成任务的 `ResearchTask` |
+| `client.research.poll(nb_id, task_id=None)` | 单次状态检查；多任务并行时应传 `task_id` |
+| `client.research.wait_for_completion(nb_id, task_id=None, timeout=1800, initial_interval=5)` | 阻塞等待完成 |
+| `client.research.import_sources(nb_id, task_id, sources)` | 导入，接受字典或 `ResearchSource` 对象 |
+| `client.research.import_sources_with_verification(...)` | 单次发送导入，并在结果未知时做有界只读核对 |
+| `client.research.cancel(nb_id, run_id)` | 取消，fire-and-forget |
+
+## 超时、失败与重试
+
+研究命令没有 `--retry` 选项，失败处理依赖“超时预算 + 复用运行 ID”，而不是自动重发：
+
+- **不要因为超时而重新启动研究。** 重新执行 `source add-research` 会创建新的运行，产生重复结果并消耗配额。应先 `research status`，确认原运行仍在进行后继续 `research wait`。
+- **区分失败原因。** 空结果与真实错误都会折叠为 `failed`，可通过 `termination_reason` 区分 `NO_RESULTS`、`CANCELLED`、`COMPLETED` 等；`reason_message` 与 `hint` 会给出可操作建议。
+- **导入只发送一次。** 客户端超时不代表服务端未提交。`import` 会在未知结果后做只读核对，但不会重发导入；候选行只用于诊断，不会报告为成功导入。
+- **预算按阶段计算。** `add-research` 与 `research wait` 的 `--timeout` 同时约束轮询与导入后的核对，最坏总耗时可能翻倍；长任务请显式调大。
+- **控制轮询频率。** 深度研究可使用更大的 `--interval`，减少无意义的请求；agent 循环也应保持间隔，而不是紧密轮询。
+
+## 配额参考
+
+Deep Research 的每日/每月额度随方案变化：Standard（免费）为每月 10 次，Plus 为每天 3 次，Pro 为每天 20 次，Ultra 20TB 为每天 75 次，Ultra 30TB 为每天 200 次。Google 发布的额度均为“可能变更”的静态快照，且账户还有独立的实时计算用量表。达到上限后应等待滚动重置或改用其他已授权账户，而不是反复启动新运行。

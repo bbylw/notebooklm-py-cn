@@ -1,0 +1,151 @@
+---
+title: 更新日志
+description: notebooklm-py 近期版本的主要新增与修复、v0.8.0 破坏性变更摘要，以及升级方式。
+---
+
+本页对应上游 **v0.8.7**（2026-12-03 发布），摘录近期版本的主要变更。完整记录请查看上游 [CHANGELOG.md](https://github.com/teng-lin/notebooklm-py/blob/main/CHANGELOG.md)。
+
+## 版本一览
+
+| 版本 | 日期 | 要点 |
+| --- | --- | --- |
+| **v0.8.7** | 2026-12-03 | MCP 来源搜索与只读模式、工具集偏好、未解析引用信号、聊天回答状态、测验题型/图片/语言 |
+| v0.8.6 | 2026-10-28 | 延迟生成、Android Live Voice（实验）、Windows CLI 事件循环、Android 媒体分段下载 |
+| v0.8.5 | 2026-10-12 | Python 3.15 支持、冷启动认证错误类型、退出登录会话识别 |
+| v0.8.4 | 2026-10-01 | Web/Android 多 profile REST 与 MCP、MCP 检查与重试元数据、可选 URL 恢复、批量删除与分享 |
+| v0.8.3 | 2026-09-25 | 客户端配置分组、变更结果证据、操作级超时与日志 |
+| v0.8.2 | 2026-09-02 | Android 后端正式引入、来源段落搜索、聊天状态与取消、Google Play Books |
+| v0.8.1 | 2026-08-14 | 集合、来源发现增强、结构化来源文档、默认域名切换 |
+| v0.8.0 | 2026-08-03 | MCP/REST 集成、错误与返回契约的破坏性变更 |
+
+## v0.8.7（2026-12-03）
+
+### 新增
+
+- **MCP 来源搜索与只读模式（#2545）**：新增 `source_search`，用于在笔记本已索引的来源中查找相关段落。启动服务器时加 `notebooklm-mcp --read-only`，只暴露只读工具。
+- **笔记本工具集偏好（#2546）**：Python 调用者可在 Web 后端用 `notebooks.get_toolset_preferences()` 读取笔记本的 Connected Apps 偏好。
+- **未解析引用信号（#2563）**：`AskResult.unresolved_citation_count` 统计回答中没有任何来源引用的原始 `[cite: N]` 标记数量。MCP、REST 与 `ask --json` 信封以 `unresolved_citations` 携带该启发式信号。文本模式的 `ask` 会保留这些标记，并在标记出现但没有来源引用时给出警告；`--save-as-note` 也会警告纯文本笔记会保留这些标记。
+- **聊天回答状态（#2541）**：`chat.get_history_turns()` 在 Web 与 Android 上暴露消息状态、UTC 时间戳、空回答原因，以及网页 UI 的过期回答分类。`AskResult.empty_answer_reason` 区分诊断性空响应；Web 配额标记现在会抛出 `RateLimitError`。
+- **历史轮次保真（#2543）**：`get_history_turns()` 现在会产出 Android 合并行中的问题；`ChatHistoryTurn.answer_present` 用于区分“回答载荷缺失”与“回答为空”（载荷缺失时 `is_empty` 为 `False`）。
+- **测验题型（#2528）**：`generate_quiz(question_types=[QuizQuestionType...])` 与 CLI `generate quiz --question-types multiple-choice,short-answer` 可在 Web 后端限制题型。Android 后端会忽略该选项，因此带有题型限制的选择会抛出 `UnsupportedOperationError`。
+- **测验与抽认卡图片选项（#2528）**：`include_images=False`（CLI `--text-only`）只生成文本；`None` 保留服务器默认值（包含图片）。在 Web 与 Android 上以 `image_option.disabled_source_images` 发送。
+- **测验与抽认卡输出语言（#2528）**：`generate_quiz` 与 `generate_flashcards` 接受可选的 `language` 代码，CLI 两者都新增 `--language`。省略时行为不变；MCP 与 REST 仅在这两类产物显式传入时转发 `language`。
+
+### 修复
+
+- **Web Studio 创建错误（#2572、#2582）**：被拒绝的创建请求现在会显示服务器错误。Python API 与 CLI 会警告 Studio 不再支持创建新的 Data Table。可用 `notebooklm ask` 请求 CSV 文本，或用 `download data-table` 导出既有 Studio 表格。
+- **MCP 聊天配置（#2561）**：笔记本详情包含当前聊天设置；聊天配置工具拒绝空的自定义目标。
+- **Android 文件上传（#2547）**：需要转义的文件名不再产生无效的上传头。
+- **浏览器 OAuth 捕获（#2527）**：关闭登录标签页不再丢弃已成功捕获的 OAuth 令牌。
+- **会话过期后的交互式登录（#2579）**：当 Google 拒绝仍带有 `SID` Cookie 的持久浏览器会话时，`notebooklm login` 会打开 Google 登录，并在登录失败或超时时保留已保存的认证。
+- **缺少 `__Secure-1PSIDTS` 的会话不再被本地拒绝（#2534）**：带有 `SID` 和完整次级绑定（`OSID`，或 `APISID`、`SAPISID` 与 `LSID`）的会话无需该 Cookie 即可通过认证。失败的 `RotateCookies` 请求不再以 `Missing required cookies: __Secure-1PSIDTS` 结束，`auth import-cookies`、`auth check` 与 `doctor` 也接受此类会话。绑定不完整或相关 Cookie 过期时，该 Cookie 仍是必需的。
+
+### 安全
+
+- 更新锁定的依赖，修复已报告的安全问题（#2581）。
+
+## v0.8.6（2026-10-28）
+
+### 新增
+
+- **延迟音频生成（#2506）**：Web 与 Android 上可用 Python `later=True` 或 CLI `--later` 排队音频概览。
+- **延迟 Studio 生成（#2519）**：视频、报告（含学习指南）、测验、抽认卡、信息图与幻灯片都支持排队。计划任务返回 `scheduled`；`--later` 与 `--wait` 同时使用会被拒绝。电影感视频仍不支持延迟生成。
+- **Android 实时语音（实验，`#2509`）**：Android 客户端可打开绑定笔记本的 `client.live.connect(...)` 会话，支持音频输入/输出、转写、打断事件与有界生命周期清理。录制、播放与编解码仍由应用负责；不启用自动重连。
+
+### 变更
+
+- **Windows CLI 改用 asyncio 默认事件循环（#2485）**：`notebooklm` CLI 不再在启动时安装 `WindowsSelectorEventLoopPolicy`。在 CPython 3.12–3.14 上，该循环可能丢弃大文件上传的数据块，并曾破坏 Playwright 登录。命令现在使用 Proactor 循环，与 `notebooklm-mcp`、`notebooklm-server` 和 Python API 一致。若命令在 Sandboxie-Plus 等沙箱中挂起，可设置 `NOTEBOOKLM_WINDOWS_EVENT_LOOP=selector`；未知值会在命令启动前失败。
+
+### 修复
+
+- Android 拥有的笔记本可以从最近视图移除而不再报错；Google 对这种无操作返回 `INVALID_ARGUMENT`，客户端会在接受该响应前验证显式所有权。
+- 全新安装包含 `typing_extensions`（#2500）。
+- 同步 Cookie 恢复遵循所选传输（#2504）。
+- 大写完整 UUID 现在会到达正确的笔记本、来源、笔记或产物。Google 的 ID 区分大小写且始终小写；解析器会在任何后端调用前把完整 UUID 转为小写。REST 服务器按路径中给定的 ID 使用，行为不变。
+- Android 音频与视频下载不再以播放速度爬行。媒体主机 `googlevideo.com` 会把整文件下载限速到约 32 KiB/s；Android 后端改为按连续的 8 MiB 范围请求，同一个 22.8 MB 文件约一秒下载完成。
+- 标题查找支持 Unicode 规范无大小写匹配与忽略重音的二级匹配，并修复了 `İstanbul` 等组合/分解拼写问题（#2476）。
+
+## v0.8.5（2026-10-12）
+
+- **Python 3.15 支持（#2480）**：新增分类器、文档与 CI 矩阵测试。
+- **冷启动认证过期（#2461、#2464）**：耗尽的登录重定向恢复会抛出 `AuthError`，Python 调用者可捕获；CLI 返回 `AUTH_ERROR` 并以 1 退出；MCP 工具保留重新登录提示。
+- **退出登录的会话不再被误报为页面结构变化（#2479、#2481）**：缺少 CSRF 令牌时，令牌加载会先询问应用 `/login` 会话是否已登录。过期会话报告 `Authentication expired` 并进入登录恢复，而不是 `CSRF token not found ... page structure has changed`。
+- **无头与 CDP 重新认证不再捕获已退出的浏览器会话（#2482、#2483）**：仅有带 `SID` Cookie 的落地页不再足够；已退出的会话会以 `HeadlessLoginRequiredError` 拒绝，并保留已保存的认证。
+- **浏览器会话捕获校验与 `auth doctor`（#2472）**：跨 SPA 导航校验捕获的 Cookie，拒绝匿名捕获，并澄清 `notebooklm doctor` 的诊断警告。
+- **FastMCP 4.1.0 与 MCP 2.x 升级（#2480）**、Android protobuf 工具链升级，以及多项依赖更新。
+
+## v0.8.4（2026-10-01）
+
+- **Android 多 profile REST 与 MCP 服务（#1901）**：用 `--profiles` 服务多个 Android 账号，按请求路由 profile，并隔离 profile 启动失败与恢复。
+- **Web 多 profile REST 与 MCP 服务（#1901）**：`notebooklm-server --profiles work,personal` 与 `notebooklm-mcp --profiles work,personal` 可在默认 Web 后端服务多个 profile，支持 `X-NotebookLM-Profile` / 工具级 `profile` 路由、逐 profile 隔离、`503 profile_unavailable` 降级与恢复冷却。若两个 profile 共享同一会话 Cookie（`__Secure-1PSID` 或 `SID`），冲突 profile 会被拒绝，其他 profile 继续服务，诊断报告 `session_conflict`。
+- **MCP 检查与重试元数据（#1925）**：Studio 摘要与单项响应包含解码后的媒体时长、幻灯片数量与来源数量；不可用元数据保持 `null`。MCP 错误在结构化结果与工具错误消息中保留 `retry_after_seconds`。
+- **可选 URL 恢复（#2110）**：CLI `source add --fallback-fetch` 与 MCP/REST `fallback_fetch` 可以把符合条件的失败网页导入为静态文本，使用有界、仅公共地址的浏览器模拟抓取，并保留来源信息。
+- **批量笔记删除（#1999）** 与 **批量 MCP 分享（#2000）**：`notes.delete(notebook_id, note_ids)` 接受列表；`share_set_user(grants=[...])` 接受 1–100 条混合编辑/查看授权。
+- **认证跨更名主机（#2443、#2444）**：识别 `notebook.google` 落地重定向与企业主机，不把访问网关误判为过期会话。
+
+## v0.8.2（2026-09-02）
+
+本版本的核心是 **Android 后端**。Python SDK、CLI、MCP 服务器与 REST 服务器都可以使用 NotebookLM 原生移动 API，作为 Web 后端的替代。安装 `android` extra，并通过 `backend="android"`、`--backend android` 或 `NOTEBOOKLM_BACKEND=android` 选择。Web 仍是默认后端，全部 11 个公开命名空间可用，Android 操作不再回退到 Web 传输。
+
+选择它的理由：Android 传输直接与 NotebookLM 原生 gRPC 服务通信，使用从存储的 master token 按需签发的短期 OAuth bearer token，避开 Web 后端的浏览器 Cookie 过期、前端构建标签、混淆 RPC ID 与位置式 `batchexecute` 响应，因此更适合无人值守 CI、容器与长期运行服务。代价是持久 master token 是更强的凭据，应使用专用账号并谨慎保护。
+
+同版本还加入：聊天生成状态与取消（`chat.session_status()` / `chat.cancel()`、MCP `chat_cancel` / `chat_status`）、`notebooklm copy`、来源段落搜索（`sources.search()` / `notebooklm source search`）、Google Play Books 来源，以及 `research.discover()`。
+
+## v0.8.0 破坏性变更与迁移
+
+v0.8.0 落地了 ADR-0019 错误与返回契约的破坏性部分。指导原则是：**返回值只编码成功与真实的异步生命周期状态；资源缺失、服务器拒绝与结构漂移一律抛出异常。** `None`、空字符串、空哨兵、`"not_found"` 字符串与 `ValueError` 不再用于表示错误。
+
+`NOTEBOOKLM_FUTURE_ERRORS` 预览开关已在 v0.8.0 移除；设置它不会产生任何效果，请从环境和 CI 配置中删除。
+
+| 变更 | 0.7.0 是否有警告 | 迁移方式 |
+| --- | --- | --- |
+| `sources` / `artifacts` / `notes` / `mind_maps` 的 `.get()` 未命中返回 `None` | 有 | 用 `get_or_none()`，或 `try/except *NotFoundError` |
+| 研究 / 思维导图 / 来源导读的类型化返回支持字典下标 | 有 | 改用属性访问，如 `result.status`、`guide.summary` |
+| `research.wait_for_completion(interval=...)` | 有 | 改用 `initial_interval=...` |
+| `generate mind-map` 默认 `--kind` 从 note-backed 变为 interactive | 有 | 显式传 `--kind note-backed` 或 `--kind interactive` |
+| `NotebooksAPI.share()` 被移除 | 有 | 改用 `client.sharing.set_public(...)` |
+| 存在 2 个以上进行中任务时，`research.poll` / `wait_for_completion` 的 `task_id=None` 选择 | 有 | 传入 `research.start` 返回的 `task_id` |
+| 同步生成被拒绝时返回 `GenerationStatus(status="failed")` | 无（静默） | `try/except RateLimitError`，或使用 `with_rate_limit_retry` |
+| `notes.update` / `rename(return_object=False)` 在目标缺失时静默无操作 | 无（静默） | `try/except *NotFoundError` |
+| `sources.refresh` / `chat.delete_conversation` 返回恒为 `True` 的布尔值 | 无（静默） | 不再依赖返回值，成功即无异常 |
+| `client.settings.get_account_tier()` 与 `AccountTier` 类型被移除 | 无（静默） | 改用 `client.settings.get_account_limits()`；`AccountLimits.tier` 恢复正确的层级信号 |
+| 派生读取 / 列表器在无法识别的载荷上返回空值 | 无（静默） | 处理 `DecodingError`（仅在服务端 schema 漂移时触发） |
+
+迁移建议：
+
+- 若仍在 0.7.x，先用 `python -W error::DeprecationWarning` 或 `PYTHONWARNINGS=default::DeprecationWarning` 暴露已标记的迁移点。
+- 表中“静默”项不会发出警告，需要按上表直接改造，并在 0.8.0 上验证。
+- `NOTEBOOKLM_QUIET_DEPRECATIONS=1` 可在迁移期间临时压制警告。
+- 完整迁移说明见上游 `docs/upgrading-to-0.8.0.md`。
+
+## 升级
+
+```bash
+# 隔离安装（uv tool）
+uv tool upgrade notebooklm-py
+
+# pipx
+pipx upgrade notebooklm-py
+
+# 虚拟环境 / 项目依赖
+pip install -U "notebooklm-py[browser]"
+uv add --upgrade notebooklm-py
+```
+
+升级后建议执行：
+
+```bash
+notebooklm --version
+notebooklm auth check --test --json
+notebooklm doctor
+```
+
+<Callout type="info" title="版本策略">
+项目遵循语义化版本，但针对未公开接口做了调整：Google 更改内部 RPC 方法 ID 被视为缺陷修复，以 **PATCH** 版本发布；向后兼容的新功能以 **MINOR** 发布；公共 API 的破坏性变更需要 **MAJOR**。当前处于 0.x，MINOR 版本可能移除已弃用的公共 API，移除前至少会有一个 MINOR 版本发出 `DeprecationWarning`。
+</Callout>
+
+## 获取完整变更
+
+- 上游完整 CHANGELOG：[teng-lin/notebooklm-py CHANGELOG.md](https://github.com/teng-lin/notebooklm-py/blob/main/CHANGELOG.md)
+- 发行版与对比：[GitHub Releases](https://github.com/teng-lin/notebooklm-py/releases)
+- API 稳定性政策：上游 `docs/stability.md`

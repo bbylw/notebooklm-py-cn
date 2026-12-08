@@ -1,0 +1,214 @@
+---
+title: 笔记与对话记录
+description: 使用 CLI 与 Python API 创建、编辑、保存和删除 NotebookLM 笔记，并把聊天回答或完整对话归档为笔记。
+---
+
+笔记（Note）是保存在笔记本内的独立文本内容，与来源、Studio 产物并列显示。你可以手动创建笔记，也可以把一次聊天回答或整段对话记录保存为笔记。本页覆盖 `notebooklm note` 系列命令、`ask --save-as-note`、`history --save` 以及对应的 Python API。
+
+## 笔记与对话记录的区别
+
+| 维度 | 笔记 | 对话记录 |
+|------|------|----------|
+| 归属 | 笔记本内容，随笔记本保存 | 服务端聊天会话中的问答轮次 |
+| 主要操作 | 创建、读取、更新、重命名、删除 | `ask`、`history`、`ask --new` |
+| 是否可编辑 | 可以随时修改标题和正文 | 通过继续提问追加轮次，不直接编辑历史 |
+| 保存为笔记 | 本身就是笔记 | 需要显式执行 `ask --save-as-note` 或 `history --save` |
+| 删除语义 | 删除笔记本身 | `history --clear` 清理本地对话缓存；`ask --new` 删除服务端当前会话 |
+
+保存动作是**快照**：保存后的笔记不会随之后的聊天继续更新，也不会反过来影响对话记录。
+
+<Callout type="info" title="笔记列表不包含思维导图">
+  思维导图与笔记共用底层存储结构，但 `note list` 和 Python 的 `notes.list()` 会自动排除思维导图。读取思维导图请使用 `notes.list_mind_maps()`，或参考[生成与下载](/docs/guides/generation)中的思维导图说明。
+</Callout>
+
+## 基础操作
+
+| 命令 | 参数 | 常用选项 | 示例 |
+|------|------|----------|------|
+| `note list` | 无 | `--json` | `notebooklm note list` |
+| `note create` | `[content]`，`-` 表示从标准输入读取 | `--content TEXT`、`-t/--title TEXT`、`--json` | `cat notes.md \| notebooklm note create -` |
+| `note get` | 笔记 ID | `--json` | `notebooklm note get note123` |
+| `note save` | 笔记 ID | `--title TEXT`、`--content TEXT`、`--json` | `notebooklm note save note123 --content "新内容"` |
+| `note rename` | 笔记 ID、新标题 | `--json` | `notebooklm note rename note123 "会议纪要"` |
+| `note delete` | 笔记 ID | `-y/--yes`、`--json` | `notebooklm note delete note123 -y` |
+
+所有 `note` 子命令都接受 `-n/--notebook ID`。笔记本解析顺序为：命令行 `-n` 优先于 `NOTEBOOKLM_NOTEBOOK` 环境变量，再回退到当前活动笔记本。笔记 ID 支持完整 UUID 或唯一前缀，例如 `abc` 可以匹配 `abc123...`。
+
+### 创建笔记
+
+位置参数与 `--content` 互斥，二者不能同时传入。`-` 是标准的“从标准输入读取”约定：
+
+```bash
+# 创建空笔记，使用默认标题
+notebooklm note create
+
+# 直接传入正文
+notebooklm note create "讨论要点：..." -t "会议纪要"
+
+# 从文件或管道读取 Markdown
+cat notes.md | notebooklm note create - --title "导入的笔记"
+
+# 等价的 --content 写法
+cat notes.md | notebooklm note create --content - -t "导入的笔记"
+```
+
+`note create` 默认标题为 `New Note`。需要指定标题时使用 `-t/--title`。
+
+### 读取、更新与重命名
+
+```bash
+# 读取笔记正文
+notebooklm note get note123
+
+# 只更新标题，正文保持不变
+notebooklm note save note123 --title "新的标题"
+
+# 只更新正文，标题保持不变
+notebooklm note save note123 --content "更新后的内容"
+
+# 同时更新标题与正文
+notebooklm note save note123 --title "周报" --content "本周进展..."
+
+# 仅重命名
+notebooklm note rename note123 "周报（终稿）"
+```
+
+`note save` 只修改你显式传入的字段。两个字段都不传时命令会提示 `Provide --title and/or --content`，不会发起网络请求。
+
+### 删除笔记
+
+```bash
+notebooklm note delete note123
+notebooklm note delete note123 -y
+```
+
+删除前会要求确认。在 `--json` 模式下必须同时传 `-y/--yes`，否则命令会以参数校验错误退出，避免交互提示污染 JSON 输出。
+
+<Callout type="warn" title="get 找不到时退出码为 1">
+  `note get`（以及 `source get`、`artifact get`）在 ID 不存在时退出码为 `1`。`--json` 模式下会返回标准错误结构，包含 `error`、`code`、`message`、`id` 和 `notebook_id`。旧版本曾在标准输出打印“not found”并以 `0` 退出，脚本升级时需要注意。
+</Callout>
+
+## 从聊天保存笔记
+
+### ask --save-as-note
+
+```bash
+# 把本次回答保存为笔记
+notebooklm ask "解释一下这份报告的核心结论" --save-as-note
+
+# 自定义笔记标题
+notebooklm ask "总结风险点" --save-as-note --note-title "风险清单"
+
+# 同时获取结构化结果，便于脚本读取笔记 ID
+notebooklm ask "总结风险点" --save-as-note --note-title "风险清单" --json
+```
+
+保存行为取决于回答是否包含引用：
+
+| 回答情况 | 保存方式 | 结果 |
+|----------|----------|------|
+| 包含 `[N]` 引用标记 | 通过聊天 API 保存为引用型笔记 | 保留与 NotebookLM 网页端“保存到笔记”一致的可悬停引用链接 |
+| 不包含引用 | 回退到普通文本笔记 | 正文按原样保存 |
+| 包含无法解析的引用 | 回退到普通文本笔记 | 原始 `[N]` 标记会按原样保留，并给出提示 |
+| 没有回答内容 | 不写入 | 返回 “No answer to save as note” |
+
+保存笔记是**非致命的次要动作**：即使保存失败，聊天回答仍会正常输出。`--json` 输出中会合并 `note`、`note_save_error` 等字段，调用方无需解析标准错误文本。
+
+<Callout type="warn" title="服务端可能改写标题">
+  对引用丰富的回答，NotebookLM 服务端可能执行“智能标题”生成并覆盖你通过 `--note-title` 指定的标题。命令成功信息与实际保存结果以服务端最终存储的标题为准。
+</Callout>
+
+不传 `--note-title` 时，默认标题形如 `Chat: <问题前 50 个字符>`。
+
+### history --save
+
+```bash
+# 查看对话历史
+notebooklm history
+
+# 限制显示的问答轮数
+notebooklm history -l 5
+
+# 显示完整问答内容
+notebooklm history --show-all
+
+# 把整段对话保存为笔记
+notebooklm history --save
+
+# 自定义标题
+notebooklm history --save -t "项目复盘"
+```
+
+`history --save` 会把当前对话的问答对格式化为一个普通文本笔记，默认标题为 `Chat History`。如果笔记本没有对话历史，命令会以 `NOT_FOUND` 错误退出。
+
+对话历史本身不是笔记：
+
+- `history --clear` 清理的是**本地**对话缓存，不删除服务端会话。
+- `ask --new` 会**永久删除**服务端当前会话，历史轮次不可恢复；该命令会要求确认，`--json` 模式隐含 `--yes`。
+- 保存后的笔记是独立副本，后续对话不会自动同步。
+
+## Python API
+
+`client.notes` 对应 [`NotesAPI`](/docs/python-api)：
+
+| 方法 | 参数 | 返回 | 说明 |
+|------|------|------|------|
+| `list(notebook_id)` | `str` | `list[Note]` | 列出文本笔记，排除思维导图 |
+| `create(notebook_id, title="New Note", content="")` | `str, str, str` | `Note` | 创建普通文本笔记 |
+| `get(notebook_id, note_id)` | `str, str` | `Note` | 读取笔记；不存在时抛出 `NoteNotFoundError` |
+| `get_or_none(notebook_id, note_id)` | `str, str` | `Note \| None` | 不存在时返回 `None` |
+| `update(notebook_id, note_id, content, title)` | `str, str, str, str` | `None` | 更新正文与标题 |
+| `delete(notebook_id, note_id)` | `str, str \| list[str]` | `None` | 删除一条或多条笔记，幂等 |
+| `list_mind_maps(notebook_id)` | `str` | `list[Any]` | 列出笔记背后的思维导图 |
+| `delete_mind_map(notebook_id, mind_map_id)` | `str, str` | `None` | 删除思维导图，幂等 |
+
+```python
+from notebooklm import NotebookLMClient
+
+async with NotebookLMClient.from_storage() as client:
+    nb_id = "your-notebook-id"
+
+    # 创建、列出、更新
+    note = await client.notes.create(
+        nb_id, title="会议纪要", content="讨论要点..."
+    )
+    notes = await client.notes.list(nb_id)
+
+    await client.notes.update(nb_id, note.id, "更新后的正文", "会议纪要（终稿）")
+
+    # 删除单条
+    await client.notes.delete(nb_id, note.id)
+
+    # 一次请求删除多条（幂等，重复 ID 会去重）
+    await client.notes.delete(nb_id, [item.id for item in notes])
+```
+
+### 保存聊天回答
+
+聊天回答的保存入口在 `client.chat`，而不是 `client.notes`：
+
+```python
+result = await client.chat.ask(nb_id, "文档提到了哪些水果？")
+
+if result.references:
+    note = await client.chat.save_answer_as_note(
+        nb_id, result, title="水果引用"
+    )
+    # 服务端可能对引用型笔记生成智能标题，
+    # note.title 反映服务端实际存储的标题。
+```
+
+`client.notes.create_from_chat(...)` 转发方法已在 v0.7.0 移除，请使用 `client.chat.save_answer_as_note(...)`。
+
+### 批量删除与读取差异
+
+- 批量删除只发送一次删除请求，但不返回逐条回执。发生错误或取消后，应重新调用 `notes.list()` 并与选中 ID 比对，确认哪些笔记仍然存在，再决定是否重试。
+- Web 后端的 `get` 在删除后可能仍返回一个已清空的“墓碑”笔记（保留 ID，标题与正文为空）；Android 后端则直接表现为不存在。跨后端脚本不应依赖墓碑行为。详见[Android 后端](/docs/guides/android)。
+
+## 相关页面
+
+<Cards>
+  <Card title="CLI：笔记与管理命令" href="/docs/cli/notes-admin" />
+  <Card title="研究、生成与下载" href="/docs/guides/generation" />
+  <Card title="Android 后端" href="/docs/guides/android" />
+</Cards>

@@ -1,0 +1,314 @@
+---
+title: Python API 概览
+description: 安装 notebooklm-py、创建异步客户端、配置超时与重试，并了解命名空间与错误模型。
+---
+
+`notebooklm` 是 notebooklm-py 提供的异步 Python 客户端。它覆盖笔记本、来源、对话、笔记、Studio 内容生成、研究、标签、收藏集与分享等能力，默认通过 Web 的 `batchexecute` 传输工作，也可以显式选择 Android 后端。
+
+<Callout type="warn" title="非官方接口">
+  本库调用未公开的 Google 接口，接口可能随时变化；项目与 Google 无关。请仅用于原型、研究和个人项目，并在生产使用前阅读[安全说明](/docs/security)。
+</Callout>
+
+## 安装
+
+仅作为库嵌入应用时，不需要 Playwright 或 Chromium：
+
+```bash
+uv add notebooklm-py
+# 或在项目虚拟环境中
+pip install notebooklm-py
+```
+
+以下 extra 按需安装：
+
+| extra | 用途 |
+| --- | --- |
+| `android` | Android gRPC 后端、bearer 认证与 Live Voice |
+| `headless` | 用持久 master token 在无头环境换取 Web cookie |
+| `cookies` | 从本机已登录浏览器导入 cookie，无需 Playwright |
+| `markdown` | `get_fulltext(output_format="markdown")` 与 `html_to_markdown()` |
+
+`[all]` 故意不包含 `android`、`cookies` 和 `impersonate`，Android 运行时需要显式安装，详见[安装指南](/docs/getting-started/installation)。
+
+## 快速开始
+
+```python
+import asyncio
+from notebooklm import NotebookLMClient
+
+
+async def main():
+    async with NotebookLMClient.from_storage() as client:
+        notebooks = await client.notebooks.list()
+        print(f"Found {len(notebooks)} notebooks")
+
+        nb = await client.notebooks.create("My Research")
+        print(f"Created: {nb.id}")
+
+        await client.sources.add_url(nb.id, "https://example.com/article")
+
+        result = await client.chat.ask(nb.id, "Summarize the main points")
+        print(result.answer)
+
+        status = await client.artifacts.generate_audio(nb.id)
+        await client.artifacts.wait_for_completion(nb.id, status.task_id)
+        output_path = await client.artifacts.download_audio(nb.id, "podcast.m4a")
+        print(f"Audio saved to: {output_path}")
+
+
+asyncio.run(main())
+```
+
+## 创建客户端
+
+### 从已保存的认证创建
+
+`from_storage()` 返回一个可等待的异步上下文管理器包装器。推荐直接放进 `async with`，不要在它前面加 `await`：
+
+```python
+from notebooklm import NotebookLMClient
+
+# 默认 profile 与默认存储位置
+async with NotebookLMClient.from_storage() as client:
+    notebooks = await client.notebooks.list()
+
+# 显式存储文件
+async with NotebookLMClient.from_storage("/path/to/storage_state.json") as client:
+    ...
+
+# 命名 profile
+async with NotebookLMClient.from_storage(profile="work") as client:
+    ...
+```
+
+凭据解析的优先级从高到低为：
+
+1. `from_storage()` 的显式 `path` 参数
+2. `NOTEBOOKLM_AUTH_JSON` 环境变量
+3. `from_storage(profile="work")` 的显式 `profile`
+4. `NOTEBOOKLM_PROFILE` 环境变量
+5. `~/.notebooklm/config.json` 中的 `default_profile`
+6. `~/.notebooklm/profiles/default/storage_state.json`
+7. `~/.notebooklm/storage_state.json`（旧版回退）
+
+CI/CD 可以直接注入内联 JSON：
+
+```python
+import os
+
+os.environ["NOTEBOOKLM_AUTH_JSON"] = '{"cookies": [...]}'
+
+async with NotebookLMClient.from_storage() as client:
+    notebooks = await client.notebooks.list()
+```
+
+`from_storage()` 的常用参数包括 `timeout`、`keepalive`、`rate_limit_max_retries`、`server_error_max_retries`、`limits`、`max_concurrent_uploads`、`max_concurrent_rpcs`、`allow_headless`、`backend` 与 `config`。`allow_headless=True` 允许在 cookie 完全过期时进行一次冷启动 L3 浏览器恢复；若 profile 旁存在 `master_token.json`，通常无需该开关。
+
+### 直接传入 AuthTokens
+
+```python
+from notebooklm import AuthTokens, NotebookLMClient
+
+auth = AuthTokens(
+    cookies={"SID": "...", "HSID": "..."},
+    csrf_token="...",
+    session_id="...",
+)
+
+async with NotebookLMClient(auth) as client:
+    notebooks = await client.notebooks.list()
+```
+
+`AuthTokens.from_storage(...)` 仍可在 v0.x 使用，但已被弃用；请优先使用托管的 `NotebookLMClient.from_storage(...)`，并在客户端打开期间读取 `client.auth`。
+
+### 选择后端
+
+Web 是默认后端。传入 `backend="android"` 或设置 `NOTEBOOKLM_BACKEND=android` 可以选择 Android 实现；显式参数优先于环境变量，且只接受 `"web"` 与 `"android"`。
+
+```python
+async with NotebookLMClient.from_storage(profile="work", backend="android") as client:
+    assert set(client.backends.values()) == {"android"}
+    notebooks = await client.notebooks.list()
+```
+
+Android 后端读取 profile 的 `master_token.json` 并换取短期 bearer 凭据，不使用 `NOTEBOOKLM_AUTH_JSON` 或仅含 cookie 的存储文件。安装、登录与凭据安全说明见[Android 后端](/docs/guides/android)。
+
+### 上下文管理与手动关闭
+
+必须正确释放 HTTP 连接。优先使用 `async with`；需要手动管理时，显式关闭客户端：
+
+```python
+client = NotebookLMClient(auth)
+await client.__aenter__()
+try:
+    notebooks = await client.notebooks.list()
+finally:
+    await client.close()
+```
+
+旧写法 `async with await NotebookLMClient.from_storage() as client` 仍可运行，但会发出 `DeprecationWarning`，并计划在 v1.0 移除。
+
+## 类型化配置
+
+`notebooklm.options` 提供一组冻结、轻量导入的配置类型，按实际归属组织构造参数：
+
+```python
+from notebooklm import NotebookLMClient
+from notebooklm.options import (
+    ClientConfig,
+    RuntimeOptions,
+    TransferOptions,
+    WebBackendConfig,
+    WebSessionOptions,
+    WebTransportOptions,
+)
+
+config = ClientConfig(
+    backend=WebBackendConfig(
+        transport=WebTransportOptions(read_timeout=60.0),
+        session=WebSessionOptions(keepalive_interval=600.0),
+    ),
+    runtime=RuntimeOptions(max_concurrent_rpcs=16, operation_timeout=300.0),
+    transfers=TransferOptions(max_concurrent_uploads=4),
+)
+
+async with NotebookLMClient.from_storage(profile="work", config=config) as client:
+    notebooks = await client.notebooks.list()
+```
+
+| 类型 | 主要字段 |
+| --- | --- |
+| `ClientConfig` | `backend`、`runtime`、`retry`、`transfers`、`features`、`on_rpc_event` |
+| `RuntimeOptions` | `max_concurrent_rpcs=16`、`operation_timeout=None` |
+| `RetryOptions` | `rate_limit_max_retries=3`、`server_error_max_retries=3` |
+| `TransferOptions` | `max_concurrent_uploads=4`，以及 `start_timeout` / `finalize_timeout` / `drive_timeout` |
+| `WebBackendConfig` | `transport`、`session`、`hooks`、`request` |
+| `AndroidBackendConfig` | `rpc_timeout=30.0` |
+| `FeatureOptions` | `chat_timeout`、`chat_response_max_bytes`、`import_research_timeout` |
+
+`ClientConfig.backend=None` 会先读取 `NOTEBOOKLM_BACKEND`，再回退到 Web；显式传入 `WebBackendConfig` 或 `AndroidBackendConfig` 优先于环境变量。`auth`、`storage_path`、`path`、`profile` 与 `allow_headless` 仍是凭据输入，不属于配置字段。不要同时使用 `config=` 与非默认的旧式调优关键字。
+
+## 操作级超时
+
+`RuntimeOptions.operation_timeout` 设置整个工作流的默认预算；`None` 保持历史的不限时行为。也可以在调用处用 `client.operation()` 将一个绝对预算套在多步操作外：
+
+```python
+from notebooklm import OperationTimeoutError
+
+try:
+    async with client.operation(timeout=30):
+        notebook = await client.notebooks.create("Quarterly review")
+        await client.sources.add_url(notebook.id, "https://example.com")
+except OperationTimeoutError as exc:
+    # 结果未知的写入带有检查/对账元数据，不要盲目重放。
+    print(exc.operation_metadata)
+```
+
+嵌套的操作作用域继承原始单调截止时间，只能缩短而不能延长。预算覆盖准入、排队、认证等待、重试退避、网络请求、对账、轮询与传输；到期后阻止新的调度，但允许必要的本地收敛，并且不会取消已经被上游接受的产物生成或研究任务。由 `asyncio.create_task()` 创建的独立任务不会继承该作用域，需要为每个独立任务单独建立操作作用域。
+
+## 并发模型
+
+`NotebookLMClient` 在**单个事件循环内可并发重入**，可以自由使用 `asyncio.gather` 或 `asyncio.TaskGroup`：
+
+```python
+notebooks, sources = await asyncio.gather(
+    client.notebooks.list(),
+    client.sources.list(notebook_id),
+)
+```
+
+客户端**不是线程安全的**。不要跨线程或跨事件循环共享同一个实例；每个事件循环创建自己的客户端。完整的保证、非保证与生产模式见[并发契约](/docs/python-api/types#并发契约)。
+
+## 错误模型与重试
+
+所有库异常都继承 `NotebookLMError`。RPC/协议级失败位于 `RPCError` 之下；各领域失败位于 `NotebookError`、`SourceError`、`ArtifactError` 等领域基类之下。`NetworkError` 刻意不属于 `RPCError`，表示 RPC 发出前的传输层失败。
+
+| 异常 | 说明 |
+| --- | --- |
+| `NotFoundError` | 跨领域“资源不存在”总括，可统一捕获各 `*NotFoundError` |
+| `WaitTimeoutError` | 所有 `wait_*` 轮询超时的总括，同时继承内置 `TimeoutError` |
+| `OperationTimeoutError` | `client.operation()` 的聚合截止时间到期 |
+| `RPCError` | 协议与 RPC 失败，包括 `AuthError`、`RateLimitError`、`ServerError` |
+| `NetworkError` | 传输层失败，如连接中断、底层超时 |
+| `ValidationError` | 参数或输入校验失败 |
+| `UnsupportedOperationError` | 当前后端不支持所请求的操作 |
+
+```python
+from notebooklm import NotFoundError, RateLimitError, RPCError
+
+try:
+    fulltext = await client.sources.get_fulltext(notebook_id, source_id)
+except NotFoundError:
+    # 具体子类要放在 RPCError 之前。
+    ...
+except RateLimitError:
+    ...
+except RPCError:
+    ...
+```
+
+Python 按顺序匹配 `except`。由于 `*NotFoundError` 同时可被 `RPCError` 捕获，若先写 `except RPCError`，后续的“未找到”分支将不可达。
+
+客户端会自动重试瞬时失败：
+
+- `server_error_max_retries`（默认 `3`）重试 HTTP 5xx 与网络层 `httpx.RequestError`，指数退避上限 30 秒，并带 ±20% 抖动。
+- `rate_limit_max_retries`（默认 `3`）重试 HTTP 429；能解析时使用服务器的 `Retry-After`，否则回退到同样的退避计划。设为 `0` 可立即抛出 `RateLimitError`。
+- `limits` 接受 `ConnectionLimits`，用于调整底层连接池；默认 `max_connections=100`、`max_keepalive_connections=50`。
+
+```python
+from notebooklm import ConnectionLimits, NotebookLMClient
+
+async with NotebookLMClient.from_storage(
+    limits=ConnectionLimits(max_connections=200, max_keepalive_connections=100),
+) as client:
+    ...
+```
+
+写入操作没有服务端幂等键。超时或连接中断后的写入结果可能是“已提交”或“未提交”，客户端不会自动重放。可利用异常的 `commit_state`（`CommitState.NOT_SENT` / `REJECTED` / `UNKNOWN` / `CONFIRMED`）判断是否允许显式重试。
+
+## 日志与调试
+
+```python
+import logging
+from notebooklm import configure_logging, correlation_id
+
+configure_logging()
+logging.getLogger("notebooklm").setLevel(logging.DEBUG)
+
+with correlation_id("research-import-42"):
+    status = await client.research.start(notebook_id, "AI safety")
+```
+
+`configure_logging()` 初始化带脱敏与关联支持的包日志。`correlation_id(...)` 是异步安全的上下文管理器；底层还提供 `get_request_id()`、`set_request_id()` 与 `reset_request_id(token)` 以手动管理关联 ID。构造客户端时传入 `on_rpc_event=` 可以接收 `RpcTelemetryEvent`，用于接入自定义指标或追踪。
+
+长期运行的客户端可以传入 `keepalive=<秒数>`，让后台任务定期刷新 `accounts.google.com` 并把轮换后的 `__Secure-1PSIDTS` 写回 `storage_state.json`；默认关闭，低于 `keepalive_min_interval`（默认 `60.0`）的值会被提升到下限。
+
+## 命名空间总览
+
+| 属性 | 类型 | 能力 |
+| --- | --- | --- |
+| `client.notebooks` | `NotebooksAPI` | 列出、创建、复制、读取、重命名、删除笔记本，摘要与建议提示 |
+| `client.sources` | `SourcesAPI` | URL、文件、Drive、文本、Play Books 来源；等待、搜索、全文与刷新 |
+| `client.chat` | `ChatAPI` | 提问、历史、会话状态、取消、人格配置、保存答案 |
+| `client.notes` | `NotesAPI` | 文本笔记与笔记式思维导图的增删改查 |
+| `client.artifacts` | `ArtifactsAPI` | 音频、视频、幻灯片、测验、闪卡、信息图、报告、表格生成与下载 |
+| `client.mind_maps` | `MindMapsAPI` | 统一操作笔记式与交互式思维导图 |
+| `client.research` | `ResearchAPI` | Web/Drive 快速与深度研究、轮询、导入、取消 |
+| `client.labels` | `LabelsAPI` | 笔记本内的来源主题标签 |
+| `client.collections` | `CollectionsAPI` | 账户级笔记本收藏集 |
+| `client.sharing` | `SharingAPI` | 公开链接、查看级别与用户权限 |
+| `client.settings` | `SettingsAPI` | 输出语言、账户限额与实时用量 |
+| `client.live` | `LiveAPI` | Android 限定的 Live Voice 双向音频会话 |
+| `client.auth` | `AuthTokens` | 当前认证令牌 |
+| `client.raw` | `WebRawAPI` / `AndroidRawAPI` | 后端选择的低层调用入口 |
+| `client.backends` | `Mapping[str, str]` | 各命名空间实际使用的后端 |
+| `client.operation()` | 上下文管理器 | 聚合操作截止时间 |
+
+## 延伸阅读
+
+<Cards>
+  <Card title="笔记本、来源、对话与组织" href="/docs/python-api/notebooks-chat" />
+  <Card title="Studio 产物与下载" href="/docs/python-api/artifacts" />
+  <Card title="数据类型、枚举与异常" href="/docs/python-api/types" />
+  <Card title="Android 后端与 Live Voice" href="/docs/guides/android" />
+</Cards>

@@ -1,0 +1,438 @@
+---
+title: 会话与认证
+description: login、auth、status、usage、profile、language、doctor、completion、skill、mcp install 与 agent show 的完整参数与示例。
+---
+
+本页覆盖登录、认证诊断、会话上下文、用量查询、多账户 profile、语言、环境检查、Shell 补全，以及面向 Agent 的 skill / MCP / 指令命令。
+
+认证与 profile 的存储位置、优先级和 CI/CD 细节见[配置说明](/docs/configuration)。MCP 服务器的完整用法见 [MCP 指南](/docs/guides/mcp)。
+
+## login
+
+通过浏览器登录 Google NotebookLM，并在检测到跳转后自动保存会话，无需在终端按键确认。
+
+```bash
+notebooklm login [OPTIONS]
+```
+
+默认打开带持久化 profile 的 Chromium，等待人工完成登录的窗口为 5 分钟。超时未检测到登录会以退出码 `1` 结束并提示重试。
+
+| 选项 | 说明 | 默认值 |
+|------|------|--------|
+| `--storage PATH` | 保存 `storage_state.json` 的位置 | `$NOTEBOOKLM_HOME/profiles/<profile>/storage_state.json` |
+| `--browser [chromium\|msedge\|chrome]` | 登录使用的浏览器 | `chromium` |
+| `--browser-timeout SECONDS` | 等待人工完成登录的秒数 | `300` |
+| `--browser-cookies <auto\|chrome\|edge\|firefox\|safari\|brave\|arc\|...>` | 从已安装浏览器读取 cookie，不启动 Playwright | 不启用 |
+| `--account EMAIL` | 浏览器中存在多个 Google 账户时按邮箱选择 | - |
+| `--all-accounts` | 将浏览器中所有已登录账户分别导出为独立 profile | 关闭 |
+| `--update` | 与 `--all-accounts` 配合，原地更新已存在但无账户元数据的 profile | 关闭 |
+| `--profile-name NAME` | 将定向 `--account` 的导入写入指定 profile | - |
+| `--fresh` | 使用全新的浏览器会话（删除缓存的浏览器 profile） | 关闭 |
+| `--include-domains LABEL[,LABEL...]` | 额外保留兄弟产品的 cookie；可用 `youtube`、`docs`、`myaccount`、`mail`、`all` | 仅保留必需的 Google 认证/Drive cookie |
+
+只有 `chromium` 会在首次登录时由 CLI 自动下载（约 170 MB）。`--browser msedge` 与 `--browser chrome` 要求系统已安装对应浏览器；`chrome` 可用于内置 Chromium 崩溃时的替代方案（例如 macOS 15+）。
+
+```bash
+notebooklm login                                  # 默认 Chromium
+notebooklm login --browser msedge                 # 组织要求 Edge SSO
+notebooklm login --browser-cookies chrome         # 复用已登录 Chrome
+notebooklm login --browser-cookies 'chrome::Profile 1'
+notebooklm login --browser-cookies 'firefox::Work'
+notebooklm --profile work login --browser-cookies chrome
+notebooklm login --browser-cookies chrome --account alice@example.com
+notebooklm login --browser-cookies chrome --all-accounts
+notebooklm login --fresh
+```
+
+`--browser-cookies` 使用 `chrome::<profile-name-or-directory>` 只读取一个 Chromium 用户配置；目录名如 `Default`、`Profile 1` 在 UI 改名后仍然稳定。未指定 `--account` 或 `--all-accounts` 时，导入所选浏览器/profile 的默认 Google 账户。
+
+### Master token（无头认证）
+
+`--master-token` 用一次浏览器登录换取长期 master token，之后按需铸造 Web cookie，不再需要每次启动浏览器。需要安装 `notebooklm-py[headless]` 或 `notebooklm-py[android]`。
+
+| 选项 | 说明 |
+|------|------|
+| `--master-token` | 引导无头认证；必须同时提供 `--account EMAIL` |
+| `--oauth-token VALUE` | 手动提供一次性的 EmbeddedSetup `oauth_token`（无浏览器环境） |
+| `--cdp-url URL` | 通过 CDP 附加到运行中的 Chrome 来捕获 `oauth_token`，例如 `http://localhost:9222` |
+| `--android-id HEX` | 覆盖每次安装生成的 Android id |
+| `--force` | 目标 profile 已绑定其他账户时仍然覆盖 |
+| `--master-token-refresh` | 旧版强制重新铸造；新代码应使用 `notebooklm auth refresh` |
+
+```bash
+notebooklm login --master-token --account you@gmail.com
+notebooklm login --master-token --account you@gmail.com --oauth-token "$OAUTH_TOKEN"
+```
+
+<Callout type="warn" title="master token 是完整账户凭据">
+  master token 具备与登录会话等价的账户权限，且长期有效。仅在专用或一次性账户上使用，不要提交到仓库或写入日志。
+</Callout>
+
+## auth import-cookies
+
+从 JSON 文件或 stdin 导入认证 cookie，写入活动 profile 的 `storage_state.json`。这是 `NOTEBOOKLM_AUTH_JSON` 之外的文件型持久化方案。
+
+```bash
+notebooklm auth import-cookies JSON_PATH [OPTIONS]
+```
+
+接受两种输入：Playwright 的 `storage_state` 对象（`{"cookies": [...]}`），或浏览器 cookie 导出工具常见的裸 JSON 数组。用 `-` 从 stdin 读取。
+
+| 选项 | 说明 |
+|------|------|
+| `--include-domains LABEL` | 可重复；额外保留兄弟产品 cookie，标签同 `login` |
+| `--include-optional` | 保留所有可选的兄弟产品 cookie 域 |
+| `--json` | 输出 `storage_path`、`cookie_count`、`backup_path` |
+| `--quiet` | 抑制成功输出 |
+
+```bash
+notebooklm auth import-cookies cookies.json
+cat cookies.json | notebooklm auth import-cookies -
+```
+
+导入会经过与浏览器登录相同的域白名单过滤，并在本地校验 NotebookLM 必需的 cookie。结果以私有权限原子写入；已有会话会先备份为 `storage_state.json.bak`，便于回滚。若设置了 `NOTEBOOKLM_AUTH_JSON`，命令会报错——先取消该环境变量，避免静默回退到环境变量认证。
+
+## auth check
+
+诊断 Web 认证：检查存储文件、JSON 结构、必需 cookie、cookie 域，并可选地做一次 token 获取。它不验证 Android bearer 认证。
+
+```bash
+notebooklm auth check [OPTIONS]
+```
+
+| 选项 | 说明 |
+|------|------|
+| `--test` | 额外测试从 NotebookLM 获取 token（会发起网络请求） |
+| `--passive` | 与 `--test` 配合，严格只读：不运行 `NOTEBOOKLM_REFRESH_CMD`、不轮换 cookie、不写磁盘 |
+| `--json` | 输出 JSON |
+
+```bash
+notebooklm auth check
+notebooklm auth check --test
+notebooklm auth check --test --passive
+notebooklm auth check --json
+```
+
+检查内容包括存储文件可读性、JSON 结构、`SID` 与 `__Secure-1PSIDTS` 等必需 cookie、cookie 域是否正确，以及 `--test` 时的 token 获取结果。
+
+退出码只反映实际执行的检查：全部通过为 `0`，任一执行失败为 `1`，文本与 `--json` 模式一致。未加 `--test` 时会跳过 token 获取，因此退出码只代表本地 cookie 检查。定时探针应以退出码为准，而不是解析表格。
+
+## auth refresh
+
+对 Web cookie 做一次性的保活与恢复：打开文件型会话，向 `accounts.google.com` 触发 SIDTS 轮换，持久化轮换后的 cookie 并退出。若存储缺失但同目录存在 `master_token.json`，会先铸造并校验一次。
+
+```bash
+notebooklm auth refresh [OPTIONS]
+```
+
+| 选项 | 说明 |
+|------|------|
+| `--browser-cookies <browser>`（别名 `--browser-cookie`） | 从已安装浏览器重新提取 cookie，并匹配当前 profile 的账户 |
+| `--include-domains LABEL[,LABEL...]` | 转发给浏览器 cookie 读取器，仅在 `--browser-cookies` 时有效 |
+| `--quiet`, `-q` | 仅在出错时输出，适合 cron |
+| `--verify` | 刷新后执行一次只读 token 获取，确认 cookie 真的可用 |
+| `--allow-headless` | cookie 完全过期时允许第三层浏览器恢复；与 `--browser-cookies` 不兼容 |
+| `--json` | 输出单个结构化结果；成功时包含 `status`、`storage_path`、`verified` |
+
+```bash
+notebooklm auth refresh
+notebooklm --profile work auth refresh
+notebooklm --profile work auth refresh --allow-headless
+notebooklm --profile work auth refresh --browser-cookies chrome
+notebooklm --profile work auth refresh --quiet
+```
+
+建议调度间隔为 15–20 分钟。更紧没有收益（60 秒的 mtime 保护会跳过），更松可能越过 `__Secure-1PSIDTS` 的服务端有效期。
+
+退出码：
+
+| 退出码 | 含义 |
+|-------:|------|
+| `0` | 认证路径完成且未抛错。轮换 POST 是尽力而为：mtime 保护、禁用开关、跨进程锁、瞬时网络错误都仍算 `0` |
+| `1` | 类型化的命令失败，例如选项冲突、master token 铸造失败、刷新后校验失败 |
+| `2` | 未预期错误；缺少存储且无同目录 token、已有存储损坏也走此码 |
+
+`auth refresh` 需要文件型认证，拒绝 `NOTEBOOKLM_AUTH_JSON`；根级 `--storage PATH` 是显式的文件型覆盖，优先级高于该环境变量。
+
+## auth inspect
+
+只读地列出某个浏览器 cookie 存储中可见的 Google 账户，不会写入磁盘。适合在执行定向导入前确认账户邮箱。
+
+```bash
+notebooklm auth inspect [OPTIONS]
+```
+
+| 选项 | 说明 |
+|------|------|
+| `--browser TEXT` | 要读取的浏览器，默认 `auto`；支持 `chrome`、`firefox`、`brave`、`edge`、`safari`、`arc` 等 |
+| `--include-domains LABEL[,LABEL...]` | 通过兄弟产品 cookie 枚举账户，语法同 `login` |
+| `--json` | 输出 JSON |
+| `-v, --verbose` | 显示每个账户来自哪个浏览器用户配置 |
+
+```bash
+notebooklm auth inspect --browser chrome
+notebooklm auth inspect --browser 'chrome::Profile 1' --json
+notebooklm auth inspect --browser firefox --json
+```
+
+需要安装 `notebooklm-py[cookies]`。Chromium 系浏览器默认会跨已填充的用户配置展开并按邮箱去重；用 `chrome::<profile>` 只检查一个配置。
+
+## auth logout
+
+清除保存的认证：删除 `storage_state.json` 与缓存的浏览器 profile。之后运行 `notebooklm login` 可切换到其他 Google 账户。
+
+使用显式 `--storage` 时，任意无归属标记的浏览器旁路目录会被保留；规范的托管 profile 布局仍会被删除。
+
+## status
+
+显示当前上下文：活动笔记本与对话。
+
+```bash
+notebooklm status [OPTIONS]
+```
+
+| 选项 | 说明 |
+|------|------|
+| `--paths` | 显示解析后的配置文件路径 |
+| `--json` | 输出 JSON |
+
+```bash
+notebooklm status
+notebooklm status --paths
+notebooklm status --json
+```
+
+`--paths` 会列出 Profile、Home Directory、Profile Directory、Storage State、Context、Browser Profile 等行，并标注来源（默认值或显式覆盖）。排查 CI 中“到底读了哪个文件”时优先使用它。
+
+## usage
+
+显示当前账户的实时计算用量：五小时窗口与每周窗口的已用百分比，以及服务端返回的重置时间。不需要活动笔记本，但需要认证。
+
+```bash
+notebooklm usage [OPTIONS]
+```
+
+| 选项 | 说明 |
+|------|------|
+| `--categories`（别名 `--actions`） | 在文本输出中附加分类用量、可用性、成本等级与预估成本 |
+| `--json` | 输出完整快照；JSON 始终包含分类明细 |
+
+```bash
+notebooklm usage --categories
+notebooklm -p work usage --json
+```
+
+JSON 顶层字段：
+
+| 字段 | 含义 |
+|------|------|
+| `status` | `ready`、`disabled`（账户未启用计量）或 `skipped`（暂时不可用） |
+| `enabled`, `available` | 账户资格与快照是否就绪 |
+| `is_exhausted` | 当前窗口是否耗尽；不可用时为 `null` |
+| `active_window` | 每周用量达到 100% 时为 `weekly`，否则为 `five_hour` |
+| `windows` | 每行包含 `kind`、`used_percent`、`remaining_percent`、`resets_at`（ISO 8601 UTC） |
+| `actions` | 每行包含 `code`、`kind`、`has_sufficient_quota`、`cost_tier`、`remaining_deferred_artifact_generations`、`estimated_cost_percent` |
+
+`disabled` 与 `skipped` 返回空数组并以 `0` 退出；传输、认证与解码失败使用标准错误信封并非零退出。耗尽状态同样以 `0` 退出——该命令报告用量，不强制执行配额。这是实时计量，与静态公开套餐限制不同，百分比可能在生成结算后变化。
+
+## profile
+
+在 `$NOTEBOOKLM_HOME/profiles/<name>/` 下管理命名 profile。每个 profile 拥有自己的 `storage_state.json`、`context.json` 与浏览器 profile，因此多个 Google 账户可以共存。
+
+```bash
+notebooklm profile <list|create|switch|delete|rename> [OPTIONS]
+```
+
+| 子命令 | 参数 | 选项 | 示例 |
+|--------|------|------|------|
+| `list` | 无 | `--json` | `notebooklm profile list` |
+| `create` | `NAME` | `--json` | `notebooklm profile create work` |
+| `switch` | `NAME` | `--json` | `notebooklm profile switch work` |
+| `delete` | `NAME` | `-y/--yes`、`--json`；`--confirm` 是隐藏的废弃别名 | `notebooklm profile delete old -y` |
+| `rename` | `OLD_NAME NEW_NAME` | `--json` | `notebooklm profile rename old new` |
+
+`profile delete` 拒绝删除当前活动的默认 profile；必须先用 `profile switch` 切到其他 profile。活动 profile 的解析顺序为 `-p/--profile` > `NOTEBOOKLM_PROFILE` > `config.json` 的 `default_profile` > `default`。
+
+## language
+
+管理产物生成（音频、视频等）的输出语言。语言是**全局**设置，会影响账户下所有笔记本。
+
+```bash
+notebooklm language <list|get|set> [OPTIONS]
+```
+
+| 子命令 | 选项 | 示例 |
+|--------|------|------|
+| `list` | - | `notebooklm language list` |
+| `get` | `--local`（跳过服务端同步）、`--json` | `notebooklm language get` |
+| `set <code>` | `--local`（只写本地）、`--json` | `notebooklm language set zh_Hans` |
+
+```bash
+notebooklm language list
+notebooklm language get
+notebooklm language get --local
+notebooklm language set ja
+notebooklm language set zh_Hans --local
+```
+
+常用语言代码：
+
+| 代码 | 语言 |
+|------|------|
+| `en` | English |
+| `zh_Hans` | 中文（简体） |
+| `zh_Hant` | 中文（繁體） |
+| `ja` | 日本語 |
+| `ko` | 한국어 |
+| `es` | Español |
+| `fr` | Français |
+| `de` | Deutsch |
+| `pt_BR` | Português (Brasil) |
+
+`notebooklm language list` 会列出全部 80 多种受支持语言。生成命令的 `--language` 优先级为：`--language` > `NOTEBOOKLM_HL` > 全局配置 > `en`。
+
+## doctor
+
+检查 profile 设置、认证状态与目录迁移等常见问题。只检查本地文件与认证材料，不联系 Google。
+
+```bash
+notebooklm doctor [OPTIONS]
+```
+
+| 选项 | 说明 |
+|------|------|
+| `--fix` | 尝试修复检测到的问题，例如缺失目录、损坏的配置 |
+| `--json` | 以 JSON 输出诊断结果 |
+
+```bash
+notebooklm doctor
+notebooklm doctor --fix
+notebooklm doctor --json
+```
+
+`doctor` 使用的认证来源与其他命令一致：显式 `--storage`、`NOTEBOOKLM_AUTH_JSON`、所选 profile。认证检查要求存在非空且未过期的 `SID`；缺失或不可用的 `__Secure-1PSIDTS` 会产生警告。本地通过不代表 Google 仍接受该会话。
+
+`--fix` 只修复文件系统布局，不修复凭据，也不会联网测试。需要只读的在线探针时使用 `notebooklm auth check --test --passive`。
+
+## completion
+
+打印 `bash`、`zsh` 或 `fish` 的补全脚本。命令只打印，不修改你的 shell 配置。
+
+```bash
+notebooklm completion <bash|zsh|fish>
+```
+
+```bash
+# zsh：文件名必须是 _notebooklm，且目录在 $fpath 中
+notebooklm completion zsh > ~/.zfunc/_notebooklm
+# 然后在 ~/.zshrc 中执行：
+# autoload -Uz compinit && compinit
+
+# bash
+notebooklm completion bash > ~/.notebooklm-complete.bash
+echo 'source ~/.notebooklm-complete.bash' >> ~/.bashrc
+
+# fish
+notebooklm completion fish > ~/.config/fish/completions/notebooklm.fish
+```
+
+安装后支持 ID 感知补全：
+
+```bash
+notebooklm ask -n <TAB>
+notebooklm ask -s <TAB>
+notebooklm download audio -a <TAB>
+```
+
+`-s` 与 `-a` 的笔记本解析顺序与命令体一致：命令行上已有的 `-n/--notebook` > `NOTEBOOKLM_NOTEBOOK` > `notebooklm use` 的上下文。无法解析或认证失败时静默返回空建议。
+
+## skill
+
+管理内置的 NotebookLM Agent skill 模板。skill 源文件位于仓库根目录的 `SKILL.md`，安装后复制到：
+
+- `.claude/skills/notebooklm/SKILL.md`（Claude Code，`--target claude`）
+- `.agents/skills/notebooklm/SKILL.md`（通用 Agent skill 目录，`--target agents`）
+
+`--scope` 决定写入用户主目录（`~/.claude/skills/...`）还是当前项目（`./.claude/skills/...`）。
+
+```bash
+notebooklm skill <install|status|uninstall|show|package> [OPTIONS]
+```
+
+| 子命令 | `--scope` | `--target` | 默认 target | 其他选项 |
+|--------|-----------|------------|-------------|----------|
+| `install` | `user`、`project` | `all`、`claude`、`agents` | `all` | `--dry-run`、`--no-clobber`、`--force`（仅 project） |
+| `status` | `user`、`project` | `all`、`claude`、`agents` | `all` | `--json` |
+| `uninstall` | `user`、`project` | `all`、`claude`、`agents` | `all` | - |
+| `show` | `user`、`project` | `source`、`claude`、`agents` | `source` | - |
+| `package` | - | - | - | `-o/--output PATH`、`--force`、`--json` |
+
+默认组合是 `--scope user --target all`。
+
+```bash
+notebooklm skill install
+notebooklm skill install --scope project --target claude --dry-run
+notebooklm skill install --scope project --target claude --force
+notebooklm skill status --scope user --target agents
+notebooklm skill show --target source
+notebooklm skill show --scope project --target claude
+notebooklm skill uninstall --scope project --target all
+notebooklm skill package
+notebooklm skill package --output dist/notebooklm-v0.8.zip
+notebooklm skill package --output dist/
+notebooklm skill package --json
+```
+
+项目级安装的硬化行为：
+
+- `--dry-run` 只打印目标文件与动作，不写磁盘。
+- `--no-clobber` 创建缺失目标，跳过内容不同的已存在文件。
+- `--force` 覆盖内容不同的项目目标。
+- 这些标志仅适用于 `--scope project`；`--scope user` 保持历史的全量覆盖行为。
+
+`skill package` 不接受 `--scope` 与 `--target`。它构建一个 ZIP（根为 `notebooklm/SKILL.md`，带版本标记），用于 Claude Settings → Capabilities 上传，适合无法对本地目录执行 `skill install` 的沙箱环境。默认输出为 `./notebooklm-skill.zip`；若 `--output` 指向已存在的目录或以分隔符结尾，会在其中使用默认文件名。除非加 `--force`，否则拒绝覆盖已有归档。`--json` 输出 `{path, version, entries, size_bytes}`。
+
+Codex 不使用 `skill` 子命令；它读取仓库根目录的 `AGENTS.md`，直接调用 CLI 或 Python API。
+
+## mcp install
+
+把 NotebookLM MCP 服务器条目写入受支持的 MCP 客户端配置。
+
+```bash
+notebooklm mcp install <client> [OPTIONS]
+```
+
+| 客户端 | 写入的配置文件 |
+|--------|----------------|
+| `claude-desktop` | `claude_desktop_config.json`（按操作系统存放） |
+| `claude-code` | `~/.claude.json`（用户级） |
+| `cursor` | `~/.cursor/mcp.json` |
+| `windsurf` | `~/.codeium/windsurf/mcp_config.json` |
+
+| 选项 | 说明 |
+|------|------|
+| `--config-path PATH` | 写入非标准配置路径 |
+
+```bash
+notebooklm mcp install claude-desktop
+notebooklm mcp install claude-code
+notebooklm mcp install cursor --config-path ./mcp.json
+notebooklm mcp install windsurf
+```
+
+安装器写入的条目通过 `uvx` 启动 `notebooklm-mcp`，因此宿主机只需要安装 `uv`。重复执行是幂等的，并会保留同一配置文件中其他无关的服务器。安装后重启客户端。完整配置与远程部署见 [MCP 指南](/docs/guides/mcp)。
+
+## agent show
+
+打印面向受支持 Agent 环境的捆绑指令。
+
+```bash
+notebooklm agent show {codex|claude}
+```
+
+| 命令 | 说明 |
+|------|------|
+| `notebooklm agent show codex` | 打印 Codex 使用的仓库指导 |
+| `notebooklm agent show claude` | 打印捆绑的 Claude Code skill 模板 |
+
+在源码检出中运行 `agent show codex` 时，会优先读取根目录的 `AGENTS.md`，使 CLI 展示的指令与 Codex 在仓库中看到的保持一致。

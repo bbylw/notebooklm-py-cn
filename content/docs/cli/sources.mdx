@@ -1,0 +1,450 @@
+---
+title: 来源、标签、集合与研究
+description: source 全部子命令、来源状态与 Drive 字段、标签与集合管理，以及 research 的 discover/status/wait/import/cancel。
+---
+
+来源是 NotebookLM 的知识基础。本页覆盖 `source`、`label`、`collection`、`research` 四组命令。`source` 与 `label` 子命令都接受 `-n/--notebook ID`，解析顺序为 `-n` > `NOTEBOOKLM_NOTEBOOK` > `notebooklm use` 上下文。
+
+支持的来源类型包括 URL、YouTube 视频、文件（PDF、文本、Markdown、Word、音频、视频、图片）、Google Drive 文档与粘贴文本。
+
+## source 命令总览
+
+| 命令 | 参数 | 主要选项 | 示例 |
+|------|------|----------|------|
+| `list` | - | `--json`、`--limit N`、`--no-truncate`、`--label`、`--status` | `source list --limit 20 --no-truncate` |
+| `search <query>` | 段落检索查询 | `-s/--source ID`、`--limit N`、`--json` | `source search "revenue growth" --limit 5` |
+| `add <content>` | URL/文件/文本（`-` 为 stdin） | `--title`、`--type`、`--timeout`、`--follow-symlinks`、`--allow-internal`、`--fallback-fetch`、`--cleanup-on-failure`、`--mime-type`、`--json` | `source add "https://..." --timeout 90` |
+| `add-drive <id> <title>` | Drive 文件 ID、标题 | `--mime-type`、`--json` | `source add-drive abc "Doc" --mime-type google-slides` |
+| `add-drive-file <id>` | Drive 文件 ID 或分享链接 | `--title`、`--wait`、`--json` | `source add-drive-file abc --title "Notes" --wait` |
+| `books` | - | `--json` | `source books` |
+| `add-book <content-id>` | Play Books volume id | `--wait`、`--json` | `source add-book QhsZEAAAQBAJ --wait` |
+| `add-research [query]` | 查询或 `--prompt-file -` | `--mode fast\|deep`、`--from web\|drive`、`--import-all`、`--cited-only`、`--no-wait`、`--timeout`、`--prompt-file` | `source add-research "AI" --mode deep --no-wait` |
+| `get <id>` | 来源 ID | `--json` | `source get src123` |
+| `fulltext <id>` | 来源 ID | `--json`、`-o FILE`、`--force`、`--no-clobber`、`-f text\|markdown` | `source fulltext src123 -f markdown -o out.md` |
+| `guide <id>` | 来源 ID | `--json` | `source guide src123` |
+| `stale <id>` | 来源 ID | `--exit-on-stale`、`--json` | `source stale src123` |
+| `wait <id>` | 来源 ID | `--timeout`、`--interval`、`--json` | `source wait src123 --timeout 300 --interval 5` |
+| `clean` | - | `--dry-run`、`-y/--yes`、`--json` | `source clean --dry-run` |
+| `rename <id> <title>` | 来源 ID、新标题 | `--json` | `source rename src123 "New Name"` |
+| `refresh <id>` | 来源 ID | `--json` | `source refresh src123` |
+| `delete <id>` | 来源 ID | `-y/--yes`、`--json` | `source delete src123 -y` |
+| `delete-by-title <title>` | 精确来源标题 | `-y/--yes`、`--json` | `source delete-by-title "My Source"` |
+| `add-async <url>...` | 一个或多个 URL | `--allow-internal`、`--json` | `source add-async https://a.example https://b.example` |
+| `append <id> <text>` | 来源 ID（或前缀）、文本（`-` 为 stdin） | `--header`、`--json` | `source append src123 "Addendum..."` |
+| `copy <id>... --to <notebook>` | 来源 ID（或前缀）、目标笔记本 | `--to`（必填）、`--json` | `source copy src1 src2 --to 1a2b3c` |
+
+## source list
+
+```bash
+notebooklm source list --limit 20 --no-truncate
+notebooklm source list --status preparing
+notebooklm source list --label Papers --json
+```
+
+| 选项 | 说明 |
+|------|------|
+| `--json` | 输出来源数组；每行带从 1 开始的 `index` |
+| `--limit N` | 最多显示 N 个（默认不限制） |
+| `--no-truncate` | 不截断 Title 列 |
+| `--label <id\|name>` | 只列出某个标签内的来源（只读筛选） |
+| `--status <state>` | 只列出 `ready`、`processing`、`error`、`preparing`、`unknown` |
+
+`--status` 的取值来自 `SourceStatus`，与状态列同源；过滤在抓取阶段完成，因此 `--json` 的 `count` 等于实际显示行数。它可与 `--label` 组合。
+
+文件添加在来源行登记之后失败时，该行会留在 `preparing` 而不是 `error`——它既是失败证据，也仍占用来源配额：
+
+```bash
+notebooklm source list --status preparing   # 对账查询
+notebooklm source delete <id>               # 确认卡住后再删除
+```
+
+真正上传中的行也会显示 `preparing`，单次查询无法区分“遗留”与“进行中”。间隔一分钟重跑，只处理持续存在的行；命令不会自动删除任何东西。如果你自己的进程捕获到了异常，可直接读取 `getattr(exc, "source_id", None)`。
+
+### JSON 行与 Drive 字段
+
+`source list` 与 `source get` 输出相同的来源行：
+
+```json
+{
+  "id": "ef72c03c-...", "title": "Rubisco Research", "type": "google_docs",
+  "url": null, "status": "ready", "status_id": 2,
+  "created_at": "2026-01-23T18:42:00",
+  "drive_document_id": "1oAk_INJ...", "drive_status": "deleted",
+  "is_drive_degraded": true
+}
+```
+
+| 字段 | 含义 |
+|------|------|
+| `drive_document_id` | Drive 文件 ID。Drive 来源没有 `url`，这是唯一能指回原文件的字段；`source add-drive` 靠它保持幂等 |
+| `drive_status` | `inaccessible`、`syncing`、`active`、`deleted`、`gen_ai_access_denied`，或客户端无法映射的 `unknown`。`null` 表示该行没有 Drive 健康声明，与 `"unknown"` 不同 |
+| `is_drive_degraded` | 仅当后端明确报告非健康状态时为 `true`；`false` 只表示“没有报告退化”，不表示“文件确认存在” |
+
+三个键在每一行都存在（非 Drive 来源为 `null` / `false`），所以 `jq '.sources[] | select(.drive_status == "deleted")'` 不需要 `// empty`。
+
+判断 Drive 来源时，`drive_document_id` 与 `drive_status` 任意一个非空即可；常见情况是 ID 存在但健康声明为 `null`，只按 `drive_status != null` 过滤会漏掉大多数 Drive 来源。
+
+`status` 与 `drive_status` 是两个轴：`status` 表示 NotebookLM 自身的摄取结果，Drive 文件删除或取消共享后仍可能保持 `ready`。因此一行可能同时是 `"status": "ready"` 与 `"drive_status": "deleted"`，基于它的回答可能过时。文本模式下，`source list` 只在退化时把结论追加到 Status 单元格（如 `ready (drive: deleted)`）；`source get` 在字段存在时增加 `Drive File ID:` 与 `Drive Status:` 行。
+
+## source search
+
+在所有来源的索引段落中检索，按全局相关性排名（数字越小越相关）。
+
+```bash
+notebooklm source search "revenue growth" --limit 5
+notebooklm source search "revenue growth" -s src1 -s src2 --json
+```
+
+`-s` 可重复，接受完整 ID 或唯一前缀；`--limit` 最小为 1，在全局排序后应用。`--json` 直接输出 `{source_id, text, rank, start, end}` 数组；后端没有可用跨度时 `start` 与 `end` 为 `null`。
+
+## source add
+
+```bash
+notebooklm source add <content> [OPTIONS]
+```
+
+| 选项 | 说明 |
+|------|------|
+| `--type [url\|text\|file\|youtube]` | 显式指定类型；默认自动检测 |
+| `--title TEXT` | 文本来源与上传文件的自定义标题 |
+| `--mime-type TEXT` | 覆盖扩展名推断，用于上传文件的 Content-Type |
+| `--request-timeout SECONDS`（别名 `--timeout`） | 单次 HTTP 超时；库默认 30 秒 |
+| `--follow-symlinks` | 允许上传符号链接指向的文件 |
+| `--allow-internal` | 允许 `localhost`、回环、私有网段、链路本地地址 |
+| `--fallback-fetch` | URL 导入失败时抓取为静态文本 |
+| `--cleanup-on-failure` | 与 `--fallback-fetch` 配合，恢复后清理可归属的残留行 |
+| `--json` | 输出 JSON |
+
+未指定 `--type` 时的分类顺序：
+
+1. 包含 `://` → `url` 或 `youtube`。
+2. 路径在磁盘上存在 → `file` 并上传。存在性检查而非扩展名检查，因此 `deck.pptx`、`./deck.pptx`、`notes` 都可以。
+3. 其他 → `text`，把参数本身作为内容摄取。
+
+第 3 步是拼写错误的陷阱：`source add dekc.pptx` 会添加内容为字符串 `dekc.pptx` 的来源。看起来像文件但不存在时会向 stderr 打出 `warning: 'dekc.pptx' looks like a path but does not exist...`，可通过 `--type text` 抑制。
+
+“看起来像文件”包括：含斜杠、扩展名属于上传支持列表（`.pdf` `.txt` `.md` `.markdown` `.doc` `.docx` `.pptx` `.rtf` `.odt` `.csv` `.tsv` `.epub`）、HTML 家族（`.html` `.htm` `.xhtml` `.xht`），或 `.ppt`。`--type file` 强制上传，文件缺失时直接失败。
+
+### 符号链接与 MIME
+
+文件上传默认拒绝符号链接，避免工作区链接把目标文件外泄（例如 `~/Downloads/foo.pdf -> /etc/passwd`）。显式加 `--follow-symlinks` 才跟随；显式 `--type file` 也不会绕过检查：
+
+```bash
+notebooklm source add ./link-to-doc.pdf --type file --follow-symlinks
+```
+
+URL 来源默认拒绝内部主机（`localhost`、回环、私有 IP、链路本地），防止 CLI 被当作 SSRF 跳板。只有刻意的本地测试才使用 `--allow-internal`；非 HTTP(S) 协议即使加标志仍被拒绝。
+
+`source add -` 从 stdin 读取文本并强制走文本路径；与非 `text` 的 `--type` 组合会报错。文件来源的 `--mime-type` 覆盖扩展名推断，设置可恢复上传的 Content-Type：
+
+```bash
+cat notes.txt | notebooklm source add -
+notebooklm source add ./report.bin --type file --mime-type application/pdf
+```
+
+## source add-drive
+
+```bash
+notebooklm source add-drive FILE_ID TITLE [OPTIONS]
+```
+
+| 选项 | 说明 | 默认值 |
+|------|------|--------|
+| `--mime-type [google-doc\|google-slides\|google-sheets\|pdf]` | Drive 文档类型 | `google-doc` |
+| `--json` | 输出 JSON | - |
+
+```bash
+notebooklm source add-drive 1AbcD...XyZ "Project Brief"
+notebooklm source add-drive 1AbcD...XyZ "Quarterly Deck" --mime-type google-slides --json
+```
+
+Drive 导入只按引用摄取 Google 原生 Docs/Slides/Sheets 加 PDF；仅存在于 Drive 的其他类型（`epub`/`docx`/`txt`/`md`/`rtf`/`odt`/`csv`/`tsv`）应使用 `source add-drive-file`。对原生 Drive 导入，传入的 `TITLE` 会被忽略——后端从实时 Drive 元数据重新推导标题，需要特定标题时添加后执行 `source rename <id> "<title>"`。`source add-drive` 通过 `drive_document_id` 匹配已有来源以保持幂等。
+
+## source add-drive-file
+
+按文件 ID 或分享链接添加上传型 Drive 文件。命令在服务端下载（使用你的会话）后走可恢复上传。选项包括 `--title TEXT`（默认使用 Drive 文件名）、`--wait` 与 `--json`。
+
+```bash
+notebooklm source add-drive-file DOCUMENT_ID --title "Meeting Notes" --wait
+```
+
+Drive 中的 PDF 两条路径都可以：`add-drive --mime-type pdf` 按引用导入，`add-drive-file` 下载后上传。
+
+## source books 与 add-book
+
+把 Google Play Books 书库中的电子书添加为来源（“Expert Intelligence”，仅美国区、18+）。`source books` 列出 volume `content id`、标题、作者及是否可添加；出版商可以选择禁止内容导出。
+
+```bash
+notebooklm source books
+```
+
+`add-book` 选项：`--wait` 等待处理完成，`--json` 输出 JSON。不可导出的标题会在添加前被拒绝；成功摄取的来源类型为 `expert_intelligence`，可像其他来源一样问答。
+
+## source add-research
+
+```bash
+notebooklm source add-research [QUERY] [OPTIONS]
+```
+
+| 选项 | 说明 | 默认值 |
+|------|------|--------|
+| `--mode [fast\|deep]` | 研究深度 | `fast` |
+| `--from [web\|drive]` | 搜索来源 | `web` |
+| `--import-all` | 完成后导入所有发现的来源 | 关闭 |
+| `--cited-only` | 与 `--import-all` 配合，只导入被引用的来源 | 关闭 |
+| `--no-wait` | 启动后立即返回 | 关闭 |
+| `--timeout SECONDS` | 每个阶段的时间预算：完成轮询，以及未知导入结果后的只读候选检查 | `1800` |
+| `--prompt-file PATH` | 从文件读取查询；`-` 表示 stdin | - |
+
+`--mode deep` 只支持 `--from web`；`--mode deep --from drive` 会被后端以 `ValidationError("Deep Research only supports Web sources.")` 拒绝。`--timeout` 的两个阶段各自获得完整预算，最坏总耗时可达该值的两倍；导入变更只发送一次，长深度研究需要调大该值。
+
+```bash
+notebooklm source add-research "Quantum computing basics"
+notebooklm source add-research "AI safety papers" --mode deep --no-wait
+notebooklm source add-research "topic" --import-all --cited-only
+notebooklm source add-research --prompt-file research_query.txt --mode deep
+```
+
+## source get、fulltext、guide
+
+```bash
+notebooklm source get src123 --json
+notebooklm source fulltext src123
+notebooklm source fulltext src123 -f markdown -o out.md
+notebooklm source guide src123 --json
+```
+
+`source get` 输出单个来源行；目标不存在时以 `1` 退出。
+
+`source fulltext` 读取索引全文。`-f/--format` 为 `text`（默认）或 `markdown`（需安装 `notebooklm-py[markdown]`）；`-o/--output FILE` 写入文件，文本模式默认只显示前 2000 字符，写文件保留完整内容；`--force` 覆盖已有文件，`--no-clobber` 在路径存在时失败，二者互斥；`--json` 输出完整载荷，带 `-o` 时为 `{path, bytes, source_id, title, kind}`。`-o FILE` 默认自动重命名已有路径（`FILE` → `FILE (2)`），而不是覆盖。
+
+`source guide` 显示 AI 生成的摘要、关键词与主题标签。
+
+## source stale、wait、clean
+
+`source stale ID` 报告 URL/Drive 来源是否需要刷新。默认遵循标准约定：检查完成即 `0`（无论是否过期），出错为 `1`；判断新鲜度请读取 JSON 的 `stale` 字段。
+
+`--exit-on-stale` 启用兼容旧脚本的反向谓词：`0` 表示过期、`1` 表示新鲜：
+
+```bash
+if notebooklm source stale --exit-on-stale src_abc; then
+  notebooklm source refresh src_abc
+fi
+```
+
+更推荐默认模式加 JSON：`if [[ "$(notebooklm source stale src_abc --json | jq -r .stale)" == "true" ]]; then notebooklm source refresh src_abc; fi`。
+
+`source wait` 的参数：
+
+| 选项 | 说明 | 默认值 |
+|------|------|--------|
+| `--timeout SECONDS` | 最长等待秒数 | `120` |
+| `--interval SECONDS` | 状态检查间隔 | `1` |
+| `--json` | 输出 JSON | - |
+
+退出码为三态：`0` 就绪，`1` 未找到或处理失败，`2` 等待超时。这里的 `2` 是可恢复超时，不是内部错误。
+
+`source clean` 自动删除重复、错误与访问被阻止的来源；`--dry-run` 预览候选集合，`-y/--yes` 跳过确认，`--json` 输出结果。
+
+```bash
+notebooklm source clean --dry-run
+```
+
+## 重命名、刷新、删除
+
+```bash
+notebooklm source rename src123 "New Name" --json
+notebooklm source refresh src123 --json
+notebooklm source delete src123 -y
+notebooklm source delete-by-title "My Source" --json
+```
+
+`source refresh` 刷新 URL/Drive 来源；服务端拒绝时以 `1` 退出并给出原因。`source delete <id>` 只接受完整 ID 或唯一前缀；按精确标题删除请用 `delete-by-title`。目标不存在时这些命令都以 `1` 退出，JSON 错误码为 `NOT_FOUND`。
+
+## add-async、append、copy
+
+### add-async
+
+```bash
+notebooklm source add-async URL... [OPTIONS]
+```
+
+发送一次非阻塞的 `AddSourcesAsync`，立即打印排队中的来源 ID（状态仍为 processing）。用 `source wait` 或 `source list` 观察就绪；YouTube URL 自动识别。
+
+| 选项 | 说明 |
+|------|------|
+| `--allow-internal` | 允许内部主机，与 `source add` 同一道门 |
+| `--json` | 输出 `{notebook_id, sources, count, requested}` |
+
+与 `source add` 不同，它不会重试丢失的响应；若报告未确认写入，先用 `source list` 对账。URL 仍要通过相同的协议与 SSRF 检查。
+
+### append
+
+```bash
+notebooklm source append SOURCE_ID TEXT [OPTIONS]
+```
+
+把纯文本块追加到来源全文末尾。`TEXT` 为 `-` 时从 stdin 读取；空内容会被拒绝。
+
+| 选项 | 说明 | 默认值 |
+|------|------|--------|
+| `--header TEXT` | 可选块标题，后端接受但不显示在 fulltext 中 | 空字符串 |
+| `--json` | 输出 `{notebook_id, source_id, appended, characters}` | - |
+
+```bash
+notebooklm source append src123 "Addendum: see section 4."
+cat notes.txt | notebooklm source append src123 -
+```
+
+### copy
+
+```bash
+notebooklm source copy SOURCE_ID... --to TARGET_NOTEBOOK [OPTIONS]
+```
+
+把来源复制到另一个笔记本。来源 ID 可为完整 ID 或当前笔记本内的唯一前缀，`--to` 必填。
+
+```bash
+notebooklm source copy src1 src2 --to 1a2b3c
+notebooklm source copy src1 --to 1a2b3c --json
+```
+
+文本模式打印“原 ID → 副本 ID”。`--json` 输出 `{notebook_id, target_notebook_id, copied, not_copied, count, requested}`。部分复制会在 `not_copied` 中列出未复制 ID 并以 `1` 退出。
+
+## label
+
+来源标签把笔记本内的来源分组到主题桶。`<id|name>` 接受标签 ID（或前缀）或精确名称；名称有歧义时会列出匹配 ID。
+
+| 命令 | 参数 | 选项 | 示例 |
+|------|------|------|------|
+| `list` | - | `--json` | `label list -n nb123` |
+| `sources <id\|name>` | 标签引用 | `--json` | `label sources Papers` |
+| `generate` | - | `--scope [all\|unlabeled]`、`-y/--yes`、`--json` | `label generate --scope all -y` |
+| `create <name>` | 标签名 | `--emoji TEXT`、`--json` | `label create "Papers"` |
+| `rename <id\|name> <new_name>` | 标签引用、新名称 | `--json` | `label rename Papers "Research Papers"` |
+| `emoji <id\|name> <emoji>` | 标签引用、符号 | `--json` | `label emoji Papers <符号>` |
+| `add <id\|name> <source_id>...` | 标签引用、来源 ID | `--json` | `label add Papers src123 src456` |
+| `remove <id\|name> <source_id>...` | 标签引用、来源 ID | `--json` | `label remove Papers src123` |
+| `delete <id\|name>...` | 一个或多个标签引用 | `-y/--yes`、`--json` | `label delete Papers -y` |
+
+```bash
+notebooklm label generate --scope all -y        # 破坏性：清空并重建全部标签
+notebooklm label create "Papers"
+notebooklm label add Papers src123 src456
+notebooklm label delete Papers -y
+```
+
+- `label generate --scope all` 会清空并重建**每一个**标签（ID 也变化），需要 `-y/--yes`；`--scope unlabeled` 是默认值，只为未标注来源生成标签，不需要确认。
+- `label add` 是追加，已有成员保留；`label remove` 只取消分配；`label delete` 只删除标签，来源变为未标注。
+- `source_id` 支持唯一前缀；`source list --label <id|name>` 可只读列出标签内来源。
+
+## collection
+
+集合把整个**笔记本**分组成账户级的命名桶，是 `label` 的兄弟：后者在笔记本内部按来源分组。一个笔记本可属于多个集合。
+
+| 命令 | 参数 | 选项 | 示例 |
+|------|------|------|------|
+| `list` | - | `--json` | `collection list` |
+| `notebooks <id\|name>` | 集合引用 | `--json` | `collection notebooks "Research Q3"` |
+| `create <name>` | 集合名 | `--json` | `collection create "Research Q3"` |
+| `rename <id\|name> <new_name>` | 集合引用、新名称 | `--json` | `collection rename "Research Q3" "Research Q4"` |
+| `add <id\|name> <notebook_id>...` | 集合引用、笔记本 ID | `--json` | `collection add "Research Q3" nb123 nb456` |
+| `remove <id\|name> <notebook_id>...` | 集合引用、笔记本 ID | `--json` | `collection remove "Research Q3" nb123` |
+| `delete <id\|name>...` | 一个或多个集合引用 | `-y/--yes`、`--json` | `collection delete "Research Q3" -y` |
+
+集合是账户级对象，因此与 `label` 不同，`collection` 命令**不接受** `-n/--notebook`；成员参数本身就是笔记本。
+
+- `collection add` 追加笔记本；`collection remove` 只取消分配；`collection delete` 需要 `-y/--yes`，只删除集合，永不删除成员笔记本。
+- `notebook_id` 支持唯一前缀。
+
+`collection create` 只发送一次变更，然后以“未知写入”错误退出，因为响应无法指出哪一行属于本次调用。请用 `collection list` 检查目标 ID；报告的 ID 只是对账候选。
+
+## research
+
+| 命令 | 参数 | 选项 | 示例 |
+|------|------|------|------|
+| `discover` | `[QUERY]` | `-n/--notebook`、`--mode {default,raw,curious,curious_raw}`、`--json` | `research discover "history of the transistor"` |
+| `status` | - | `-n/--notebook`、`--run-id/--task-id`、`--json` | `research status --run-id <run_id>` |
+| `wait` | - | `-n/--notebook`、`--run-id/--task-id`、`--timeout`、`--interval`、`--import-all`、`--cited-only`、`--json` | `research wait --run-id <run_id> --import-all` |
+| `import` | - | `-n/--notebook`、`--run-id`、`--cited-only`、`--timeout`、`--max-sources`、`--allow-duplicate`、`--json` | `research import` |
+| `cancel` | `RUN_ID` | `-n/--notebook`、`--json` | `research cancel <run_id>` |
+
+### discover 与 status
+
+```bash
+notebooklm research discover "history of the transistor"
+notebooklm research discover --mode curious --json
+notebooklm research status
+notebooklm research status --run-id <run_id> --json
+```
+
+`discover` 在一次同步调用中完成（约 8 秒），打印带后端概览的排序来源；运行会被记录，run id 可用于 `research import`。`--mode` 默认 `default`，`curious`/`curious_raw` 允许空查询。`status` 显示未运行、进行中或已完成；完成时给出查询、来源与摘要。`--task-id` 是 `--run-id` 的别名；可能有多条历史运行时请显式传入。
+
+### wait
+
+| 选项 | 说明 | 默认值 |
+|------|------|--------|
+| `--run-id ID`（别名 `--task-id`） | 等待指定运行 | 笔记本级选择 |
+| `--timeout SECONDS` | 每个阶段的时间预算 | `1800` |
+| `--interval SECONDS` | 状态检查间隔 | `5` |
+| `--import-all` | 完成后导入所有来源 | 关闭 |
+| `--cited-only` | 只导入被引用的来源 | 关闭 |
+| `--json` | 输出 JSON | - |
+
+```bash
+notebooklm research wait --run-id <run_id>
+notebooklm research wait --timeout 600
+notebooklm research wait --import-all --cited-only
+```
+
+深度研究经常超过旧的 300 秒默认值。带 `--import-all` 时，轮询与未知导入结果后的只读候选检查各自获得完整预算，导入变更只发送一次。
+
+### import
+
+| 选项 | 说明 | 默认值 |
+|------|------|--------|
+| `--run-id ID` | 要导入的运行；笔记本只有一条运行时可省略 | - |
+| `--cited-only` | 只导入报告引用的来源；无引用解析时回退为全部，并通过 `cited_only_fallback` 说明 | 关闭 |
+| `--timeout SECONDS` | 未知导入结果后的只读候选检查预算 | `1800` |
+| `--max-sources N` | 最多导入 N 个，在 `--cited-only` 收窄后应用 | - |
+| `--allow-duplicate` | 重新添加 URL 已存在的来源 | 关闭 |
+| `--json` | 输出 JSON | - |
+
+`import` **从不等待**运行完成；仍在进行、已失败或没有发现内容时会以 `1` 退出并解释原因。它适合与 `--no-wait` 组合，由你掌握节奏：
+
+```bash
+notebooklm source add-research "AI safety" --mode deep --no-wait
+notebooklm research status
+notebooklm research import
+```
+
+幂等性有两个限制：去重按 URL 与导入前快照比较，深度研究的**报告行没有 URL**，每次都会重新导入；快照调用失败时过滤会被完全跳过（导入仍继续）。中断后先检查 `source list`。JSON 中新增与已存在的拆分是 `imported` / `imported_sources` 与 `already_present` / `already_present_sources`；没有新内容时 `status` 为 `already_imported`。
+
+### cancel
+
+```bash
+notebooklm research cancel <run_id> --json
+```
+
+`RUN_ID` 是 `research status` 显示的 `task_id`。对**深度**研究，它是 `source add-research` 返回的 `report_id`，**不是**深度启动的 `task_id`（后者是 sessionId，无法取消任何东西）。取消是即发即忘：服务端不报告成功或失败，也不校验 run id；之后用 `research status` 查看，被取消的进行中运行会显示为 `failed`。
+
+## 脚本示例
+
+```bash
+# 遗留来源
+notebooklm source list --status preparing --json \
+  | jq -r '.sources[] | [.index, .id, .title] | @tsv'
+
+# Drive 侧已删除
+notebooklm source list --json \
+  | jq '.sources[] | select(.drive_status == "deleted") | {id, title}'
+
+# 批量添加 PDF
+for f in ./papers/*.pdf; do notebooklm source add "$f" --json; done
+
+# 按标签导出全文
+notebooklm source list --label Papers --json | jq -r '.sources[].id' \
+  | while read -r id; do notebooklm source fulltext "$id" -o "papers/$id.md"; done
+```
+
+下一步可阅读[生成、产物与下载](/docs/cli/generation)，或查看[配置说明](/docs/configuration)。

@@ -1,0 +1,400 @@
+---
+title: 安装
+description: 按使用场景选择 notebooklm-py 的安装方式，配置可选 extras，完成 Google 登录并验证安装。
+---
+
+`notebooklm-py` 是 Google NotebookLM 的非官方 Python 客户端，提供 Python API、命令行工具、MCP 服务器和 REST 服务器。本页是完整的安装指南，涵盖环境要求、六类用户的安装路径、可选 extras、首次登录、认证维护与平台差异。
+
+<Callout type="info" title="关于产品名称">
+2026 年 7 月，Google 将 NotebookLM 更名为 Gemini Notebook。它仍是同一个独立产品，旧链接会自动跳转，本库继续驱动同一套底层服务，Python 包名保持 `notebooklm-py` 不变。默认服务地址已切换为 `https://notebook.google.com`。
+</Callout>
+
+<Callout type="warn" title="非官方项目">
+本库使用未公开的 Google 接口，接口可能随时变化；项目与 Google 无关，并受速率限制约束。请仅用于原型、研究和个人项目，并在生产使用前阅读[安全说明](/docs/security)。
+</Callout>
+
+## 环境要求
+
+- **Python 3.10 或更高版本**（`requires-python = ">=3.10"`）。已在 3.10、3.11、3.12、3.13、3.14、3.15 上分类测试；更旧的版本会被 CLI 以明确错误拒绝。
+- **操作系统**：macOS（主要开发平台）、Linux（Debian/Ubuntu、Fedora）、Windows 10/11，以及 WSL。
+- **`uv`（可选，推荐）**：可用 `curl -LsSf https://astral.sh/uv/install.sh | sh`、`brew install uv` 或 `winget install astral-sh.uv` 安装。普通用户也可以直接使用 `pip` 或 `pipx`。
+- **磁盘与带宽**：基础安装约 10 MB。首次执行 `notebooklm login` 时会自动下载 Chromium（约 170 MB，耗时 30–90 秒，**没有进度条**，请耐心等待）。
+
+**是否必须安装 Playwright / Chromium？** 只有交互式 `notebooklm login` 和显式启用的浏览器 L3 恢复路径需要它。所有普通 RPC 操作（查询、生成、下载）、无头服务器、CI 以及仅作为库使用都不需要 Playwright。
+
+## 选择安装方式
+
+| 使用场景 | 推荐命令 |
+| --- | --- |
+| 首次体验 / 日常 CLI | `uv tool install "notebooklm-py[browser]"` 或 `pipx install "notebooklm-py[browser]"` |
+| 在虚拟环境中使用 pip | `python3 -m venv .venv && source .venv/bin/activate` 后 `pip install "notebooklm-py[browser]"` |
+| 仅作为 Python 库嵌入应用 | `uv add notebooklm-py`（或在项目 venv 中 `pip install notebooklm-py`） |
+| 无头服务器 / CI / 容器 | 在 venv 或镜像中 `pip install notebooklm-py`，随镜像提供认证文件 |
+| AI Agent（Claude Code、Codex 等） | 在用户现有环境中 `pip install "notebooklm-py[browser]"`，再安装 Agent 技能 |
+| 贡献者（修改本仓库） | `uv sync --frozen --extra browser --extra dev --extra markdown` |
+| 高级用户（自定义浏览器、Cookie 提取、Markdown 导出） | `uv tool install "notebooklm-py[browser,cookies,markdown]"` |
+
+## 隔离安装：uv tool 与 pipx
+
+这是 CLI 用户的推荐方式。它们把 `notebooklm`（以及 `notebooklm-mcp`、`notebooklm-server`）安装到独立环境并加入 `PATH`，不会与系统中的其他 Python 包冲突。
+
+```bash
+uv tool install "notebooklm-py[browser]"
+# 或者
+pipx install "notebooklm-py[browser]"
+```
+
+<Callout type="warn" title="PEP 668：externally-managed-environment">
+在现代 macOS（Homebrew Python）和 Debian/Ubuntu 上，向**系统解释器**直接执行 `pip install` 会失败并报 `error: externally-managed-environment`（[PEP 668](https://peps.python.org/pep-0668/)）。请改用 `uv tool install` 或 `pipx install`；在**虚拟环境内部**或 Windows 上，普通 `pip` 仍然可用。
+</Callout>
+
+## 在虚拟环境中使用 pip
+
+如果你希望自己管理环境，或者需要固定依赖版本：
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install "notebooklm-py[browser]"
+```
+
+安装完成后执行一次 `notebooklm login`。若 Chromium 缺失，CLI 会自动安装。
+
+## 仅作为 Python 库
+
+将 `notebooklm-py` 嵌入自己的应用时，不需要浏览器：执行 `uv add notebooklm-py`，或在项目虚拟环境中 `pip install notebooklm-py`。
+
+基础安装只包含 `httpx`、`idna`、`click`、`rich`、`filelock` 和 `typing_extensions`。所有 RPC 流量走 `httpx`，认证基于 Cookie，因此应用可以随包提供预生成的 `storage_state.json`，完全不接触 Playwright。
+
+如果你需要在应用内以编程方式发起交互式登录，再额外安装 `browser`，并执行 `playwright install chromium`。
+
+## 无头服务器、CI 与容器
+
+无头环境不需要 Playwright，只需把凭据送进去。推荐做法：
+
+1. 在一台有显示器的机器上执行 `notebooklm login`，生成 `~/.notebooklm/profiles/default/storage_state.json`。
+2. 将认证文件复制到服务器，或设置 `NOTEBOOKLM_AUTH_JSON` 内联提供。
+3. 在服务器上运行任意非 `login` 命令。
+
+```bash
+notebooklm auth check --test
+notebooklm list
+```
+
+**长期运行的 CI 应使用 master token，而不是 Cookie 快照。** Cookie 快照会在约 10 分钟内被其他活跃客户端取代并失效；master token 不会轮换，适合无人值守任务：
+
+```bash
+# 一次性，在有显示器的机器上执行
+pip install "notebooklm-py[headless]"
+notebooklm login --master-token --account you@example.com
+# 写入 ~/.notebooklm/profiles/default/master_token.json
+
+# 在任务中从 token 引导出 storage_state.json
+pip install "notebooklm-py[headless]"
+notebooklm auth refresh --verify
+notebooklm list
+```
+
+<Callout type="error" title="Master token 是高敏感凭据">
+master token 是**全账户、持久**凭据，密码修改后仍然有效，只有显式撤销才能失效。请仅使用专用或一次性 Google 账户，文件权限保持 `0600`，绝不提交到仓库或写入日志。详见[安全说明](/docs/security)。
+</Callout>
+
+在容器中构建镜像时，请在镜像内执行 `pip install notebooklm-py`，运行时再挂载 `~/.notebooklm` 或注入 `NOTEBOOKLM_AUTH_JSON`。不要把凭据烘焙进镜像层。
+
+## 从源码安装（贡献者）
+
+贡献者必须尊重仓库中签入的 `uv.lock`：
+
+```bash
+git clone https://github.com/teng-lin/notebooklm-py.git
+cd notebooklm-py
+uv sync --frozen --extra browser --extra dev --extra markdown
+source .venv/bin/activate
+uv run playwright install chromium
+pre-commit install
+```
+
+`uv sync --frozen` 会强制使用锁文件，并在依赖漂移时快速失败；`uv pip install` 会忽略锁文件并重新解析依赖，可能拉取到更新版本的 `playwright`、`ruff` 等。
+
+`browser` 之所以属于贡献者安装的一部分，是因为默认测试套件中的单元测试会导入并 patch `playwright.sync_api`。仅安装 `--extra dev` 会让 `uv run pytest` 因 `ModuleNotFoundError: No module named 'playwright'` 失败。
+
+Linux 上还需要系统库（与 CI 一致）：
+
+```bash
+uv run playwright install-deps chromium
+```
+
+提交前的检查清单：
+
+```bash
+uv run ruff format --check . && \
+    uv run ruff check . && \
+    uv run mypy src/notebooklm --ignore-missing-imports && \
+    uv run pytest --cov=src/notebooklm --cov-report=term-missing --cov-fail-under=90
+```
+
+## AI Agent 环境
+
+Agent 通常在用户已有环境中代为安装，不新建 venv：
+
+```bash
+pip install "notebooklm-py[browser]"   # 必需
+pip install "notebooklm-py[cookies]"   # 可选：从浏览器提取 Cookie
+```
+
+如果 `pip install` 因 PEP 668 失败，改用 `uv tool install "notebooklm-py[browser]"` 或 `pipx install "notebooklm-py[browser]"`。
+
+Agent 技能与 Python 包分开安装：
+
+```bash
+notebooklm skill install
+# 或使用开放技能生态
+npx skills add teng-lin/notebooklm-py
+```
+
+`notebooklm skill install` 会写入 `~/.claude/skills/notebooklm/SKILL.md` 和 `~/.agents/skills/notebooklm/SKILL.md`。Cursor 等使用自有技能格式的工具不会被自动覆盖，可退回到 `pip install` 加手动注册技能。
+
+无显示、无法打开浏览器的 Agent 沙箱应使用 Cookie 提取路径（需要 `[cookies]`）：
+
+```bash
+notebooklm login --browser-cookies auto
+```
+
+也可以让用户在有显示器的机器上执行 `notebooklm login`，再把 `storage_state.json` 复制进沙箱，或通过 `NOTEBOOKLM_AUTH_JSON` 注入。
+
+## 可选 extras 矩阵
+
+以下内容以 `pyproject.toml` 的 `[project.optional-dependencies]` 为准。
+
+| Extra | 增加的内容 | 适用场景 |
+| --- | --- | --- |
+| （无） | `httpx`、`idna`、`click`、`rich`、`filelock`、`typing_extensions` | 所有 RPC 操作与除 `login` 外的全部 CLI 命令；随包提供 `storage_state.json` 时足够 |
+| `browser` | `playwright>=1.40.0,<2` | 交互式 `notebooklm login` |
+| `cookies` | `rookie-cookies>=0.1.0,<1` | `login --browser-cookies`、`auth inspect` |
+| `headless` | `gpsoauth>=1.1.0` | 用 master token 铸造/刷新 Web Cookie，无需每次启动浏览器 |
+| `android` | `grpcio==1.84.0`、`protobuf==7.36.2`、`gpsoauth>=1.1.0` | Android 后端运行时；选择 `--backend android` 前必须安装 |
+| `impersonate` | `curl_cffi>=0.15.0,<1` | **实验性**：浏览器 TLS/JA3 指纹伪装传输，配合 `NOTEBOOKLM_TRANSPORT=curl_cffi` |
+| `markdown` | `markdownify>=0.14.1,<2` | `notebooklm source fulltext -f markdown` |
+| `mcp` | `fastmcp==4.1.2`（精确锁定） | 运行 MCP 服务器 `notebooklm-mcp` |
+| `server` | `fastapi>=0.118,<1`、`uvicorn[standard]>=0.34,<1`、`python-multipart>=0.0.20,<1` | 本地 REST API 服务器 `notebooklm-server`（实验性） |
+| `dev` | pytest 全家桶、mypy、ruff、pre-commit、vcrpy 等 | 仅贡献者工具链 |
+| `all` | 解析为 `browser` + `dev` + `headless` + `markdown` + `mcp` + `server` | 使用既有 Web 技术栈的贡献者 |
+
+使用示例：
+
+```bash
+pip install "notebooklm-py[browser,cookies,markdown]"
+pip install "notebooklm-py[mcp]"
+```
+
+<Callout type="warn" title="[all] 不包含 android、cookies 与 impersonate">
+`[all]` 自引用为 `notebooklm-py[browser,dev,headless,markdown,mcp,server]`，故意排除了 `android`、`cookies` 和 `impersonate`。此外，`pip install ".[all]"` 与 `uv sync --all-extras` 并不等价：后者会安装所有 extra，包括 `cookies`。在本仓库中请优先使用 `uv sync --frozen --extra browser --extra dev --extra markdown`。
+</Callout>
+
+## REST 服务器（可选，实验性）
+
+REST 服务器通过受保护的 HTTP 路由暴露与 CLI 相同的业务核心，适合脚本和 Agent 自动化，无需为每次调用启动 CLI 进程。
+
+```bash
+uv tool install "notebooklm-py[server]"
+export NOTEBOOKLM_SERVER_TOKEN="$(openssl rand -hex 32)"   # 必需
+notebooklm-server --host 127.0.0.1 --port 8000
+```
+
+服务器默认只监听回环地址，缺少 `NOTEBOOKLM_SERVER_TOKEN` 时拒绝启动；`/v1` 接口需要 Bearer Token。它不会自行执行浏览器登录，请先准备好账户的 `storage_state.json`。完整路由与多 profile 用法见 [REST 服务器指南](/docs/guides/rest)。
+
+## 首次登录：三种获取 Cookie 的方式
+
+### 1. Playwright 交互式登录（默认）
+
+```bash
+notebooklm login
+```
+
+命令会打开 Chromium 并加载持久化浏览器配置。在浏览器中完成 Google 登录后，CLI 会自动检测跳转并保存会话，无需在终端按键。默认等待 5 分钟，可用 `--browser-timeout` 延长。
+
+- `notebooklm login --browser msedge`：使用 Microsoft Edge，适合要求 Edge SSO 的组织；Edge 必须已安装，CLI 不会自动安装。
+- `notebooklm login --browser chrome`：使用系统 Google Chrome（例如内置 Chromium 在 macOS 15+ 崩溃时的替代方案）。
+- `notebooklm login --fresh`：清除缓存的浏览器配置，从头开始，用于切换 Google 账户。
+
+登录成功后，Cookie 保存到 `~/.notebooklm/profiles/<profile>/storage_state.json`，后续命令自动复用。
+
+### 2. 从已登录浏览器导入 Cookie
+
+无需启动 Playwright，但需要安装 `cookies` extra：
+
+```bash
+pip install "notebooklm-py[cookies]"
+
+notebooklm login --browser-cookies chrome
+notebooklm login --browser-cookies 'chrome::Profile 1'
+notebooklm login --browser-cookies 'firefox::Work'
+notebooklm login --browser-cookies auto
+```
+
+- 使用 `chrome::<配置名或目录>` 精确指定一个 Chromium 用户配置；`Default`、`Profile 1` 等目录名在界面重命名后仍然稳定。
+- 使用 `firefox::<容器名>` 指定一个 Firefox Multi-Account Container，`firefox::none` 表示无容器的默认配置。
+- 先用 `notebooklm auth inspect --browser chrome` 预览浏览器中可用的账户邮箱。
+- 多账户场景可加 `--account EMAIL` 选择账户，或用 `--all-accounts` 把每个已登录账户分别导入为独立 profile。
+- `--profile-name NAME` 把指定账户导入到某个命名 profile，而不是当前激活 profile。
+
+<Callout type="info" title="Chrome 127+ 与 App-Bound Encryption">
+部分浏览器 Cookie 导出工具在 Chrome 127+ 上只能取得不完整的 Cookie 集，这是「认证立刻过期」报告的常见原因。建议直接使用 `notebooklm login` 提取完整 Cookie，不要手动裁剪。
+</Callout>
+
+### 3. Master Token（无头、CI、Android）
+
+master token 是持久凭据，可按需铸造新的 Web Cookie，无需每次启动浏览器：
+
+```bash
+pip install "notebooklm-py[headless]"
+notebooklm login --master-token --account you@gmail.com
+```
+
+该命令会打开 Google 的 EmbeddedSetup 页面，捕获一次性的 `oauth_token`，换取 master token 并写入 `~/.notebooklm/profiles/<profile>/master_token.json`，同时铸造初始 `storage_state.json`。
+
+- 无浏览器的机器可用 `--oauth-token <value>` 手动提供 `oauth_token`。
+- 也可以通过 `--cdp-url http://127.0.0.1:9222` 附加到正在运行的 Chrome 捕获 token。
+- `notebooklm auth refresh --verify` 可在仅有 token 时引导出存储文件并做一次只读校验。
+- `notebooklm login --master-token-refresh` 是旧版强制重铸入口，仍会无条件覆盖 `storage_state.json`。
+
+Android 后端同样依赖该 token，需额外安装 `android` extra：
+
+```bash
+pip install "notebooklm-py[android,browser]"
+notebooklm login --master-token --account you@example.com
+notebooklm --backend android list --json
+```
+
+## 认证维护与多账户
+
+### 检查认证状态
+
+```bash
+notebooklm auth check            # 本地检查
+notebooklm auth check --test     # 附带网络 token 获取验证
+notebooklm auth check --json     # 机器可读输出
+notebooklm auth check --test --json
+```
+
+退出码约定：所有已执行的检查通过时返回 `0`，任一检查失败返回 `1`。不带 `--test` 时会跳过网络检查，因此只反映本地 Cookie 状态。无人值守脚本应依赖退出码，而不是解析表格。
+
+<Callout type="warn" title="status 不是认证检查">
+`notebooklm status` 报告的是**上下文状态**（当前选中的笔记本），不是登录状态。请使用 `notebooklm auth check`。
+</Callout>
+
+### 刷新会话
+
+```bash
+notebooklm auth refresh
+notebooklm --profile work auth refresh --quiet
+notebooklm --profile work auth refresh --browser-cookies chrome
+notebooklm auth refresh --allow-headless
+```
+
+`auth refresh` 会打开文件型会话，触发 `accounts.google.com` 的 SIDTS 轮换，持久化新 Cookie 后退出。适合 launchd、systemd、cron、Task Scheduler 或 Kubernetes CronJob。推荐间隔为 **15–20 分钟**。`--verify` 会在刷新后做一次只读 token 获取；`--browser-cookies` 会重新提取 Cookie 并修复账户路由。
+
+该命令要求文件型认证，拒绝 `NOTEBOOKLM_AUTH_JSON`，因为内联 JSON 没有可写回的后备存储。
+
+### 从 JSON 导入 Cookie
+
+```bash
+notebooklm auth import-cookies cookies.json
+cat cookies.json | notebooklm auth import-cookies -
+```
+
+支持 Playwright 的 `storage_state` 对象或浏览器导出工具产生的裸 Cookie 数组。导入会经过与浏览器登录相同的域名白名单和 Tier 1 Cookie 校验，以原子方式写入并设置 `0600` 权限；已有的 `storage_state.json` 会先备份为 `storage_state.json.bak`。
+
+### 登出
+
+```bash
+notebooklm auth logout
+notebooklm -p work auth logout
+notebooklm --storage A.json auth logout
+```
+
+该命令删除保存的 Cookie 文件和缓存的浏览器配置。之后可重新执行 `notebooklm login` 换用其他 Google 账户。
+
+### 多账户 profile
+
+```bash
+notebooklm profile create work
+notebooklm -p work login
+notebooklm -p work list
+
+notebooklm profile create personal
+notebooklm -p personal login
+
+notebooklm profile switch work
+notebooklm profile list
+```
+
+每个 profile 在 `~/.notebooklm/profiles/<name>/` 下拥有独立的 `storage_state.json`、`context.json`、`browser_profile/`，可选的 `master_token.json` 也存放在此。`notebooklm profile delete` 拒绝删除当前激活的默认 profile，需先切换到其他 profile。
+
+## 验证安装
+
+| 命令 | 检查内容 | 适用场景 |
+| --- | --- | --- |
+| `notebooklm --version` | 包是否正确安装 | 始终 |
+| `notebooklm doctor` | profile、认证与目录结构健康度（不联网） | 安装后、排障时 |
+| `notebooklm doctor --fix` | 自动修复目录与配置问题 | 环境异常时 |
+| `notebooklm auth check --json` | 认证文件可解析、必需 Cookie 存在 | Agent / 脚本 |
+| `notebooklm auth check --test --json` | 额外验证 Cookie 是否仍能通过 Google 认证 | 登录后确认 |
+| `notebooklm list --json` | 包、认证与 RPC 往返全部可用 | 冒烟测试 |
+
+`auth check --test --json` 的期望结果是 `"status": "ok"` 且 `"checks.token_fetch": true`。仅执行 `auth check --json` 只能证明文件可解析，不能证明 Cookie 仍然有效。
+
+## 升级与卸载
+
+```bash
+# pip
+pip install --upgrade notebooklm-py
+pip install --upgrade "notebooklm-py[browser]"
+
+# uv tool
+uv tool upgrade notebooklm-py
+
+# pipx
+pipx upgrade notebooklm-py
+```
+
+卸载：
+
+```bash
+pip uninstall notebooklm-py
+# 或 uv tool uninstall notebooklm-py / pipx uninstall notebooklm-py
+rm -rf ~/.notebooklm    # 可选：删除认证状态
+```
+
+## 平台注意事项
+
+| 平台 | 安装与使用说明 |
+| --- | --- |
+| **macOS** | 首次登录自动下载 Chromium。从 Chrome/Edge/Brave/Opera 提取 Cookie 时可能弹出钥匙串授权。 |
+| **Linux** | Debian/Ubuntu 需要 `playwright install-deps chromium`。若 `playwright install chromium` 报 `TypeError: onExit is not a function`，可在干净虚拟环境中安装 `playwright==1.57.0` 规避。 |
+| **Windows** | CLI 会设置 `PYTHONUTF8=1` 并使用 asyncio 默认的 Proactor 事件循环；仅在沙箱中命令挂起时设置 `NOTEBOOKLM_WINDOWS_EVENT_LOOP=selector`。优先使用普通 `pip install`。 |
+| **WSL** | 浏览器会在 Windows 宿主机打开（属预期行为）；`storage_state.json` 保存在 WSL 文件系统中。 |
+
+Linux 系统库安装：
+
+```bash
+playwright install-deps chromium
+# 若无 root 且无免密 sudo：
+sudo playwright install-deps chromium
+```
+
+无显示环境（无头服务器）无法执行浏览器登录：请在有图形界面的机器上完成认证，再复制 `storage_state.json`，或使用 master token。
+
+## 下一步
+
+<Cards>
+  <Card title="快速开始" href="/docs/getting-started/quickstart">
+    用五分钟跑通登录、创建、提问、生成与下载的完整流程。
+  </Card>
+  <Card title="配置" href="/docs/configuration">
+    了解配置目录、profile、语言、环境变量与超时设置。
+  </Card>
+  <Card title="CLI 参考" href="/docs/cli">
+    查看全部命令、选项与退出码。
+  </Card>
+</Cards>

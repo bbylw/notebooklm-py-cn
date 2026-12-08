@@ -1,0 +1,196 @@
+---
+title: Android 后端
+description: 启用基于 gRPC 与 bearer 认证的实验性 Android 后端，了解凭据、11 个命名空间、与 Web 的差异以及 Live Voice 能力。
+---
+
+`notebooklm-py` 默认使用 Web 的 `batchexecute` 传输。Android 后端是一个**显式选择**的替代实现：它通过 NotebookLM 移动应用的 gRPC 服务与 bearer 认证工作，不依赖浏览器 cookie、Web 构建标签或 Web RPC ID。
+
+<Callout type="info" title="可选后端，不是默认路径">
+  Android 后端需要单独安装运行时，并且必须在每次使用时显式选择。未选择后端时仍然使用 Web。显式选择 Android 后，全部 11 个公共命名空间都由 Android 实现提供，**不会**在类型化操作上回退到 Web。
+</Callout>
+
+## 安装与登录
+
+```bash
+# Android 运行时 + 一次性交互式引导所需的浏览器依赖
+pip install "notebooklm-py[android,browser]"
+
+# 创建持久 master token
+notebooklm login --master-token --account you@example.com
+
+# 验证 Android 后端
+notebooklm --backend android list --json
+```
+
+`[browser]` 只用于一次性的交互式引导。引导完成后，独立部署环境只需要 `[android]` 运行时：
+
+```bash
+pip install "notebooklm-py[android]"
+```
+
+登录会在所选 profile 下创建 `master_token.json`，通常位于：
+
+```text
+~/.notebooklm/profiles/<profile>/master_token.json
+```
+
+使用命名 profile 时：
+
+```bash
+notebooklm --profile work login --master-token --account you@example.com
+notebooklm --profile work --backend android list --json
+```
+
+## 凭据模型
+
+Android 客户端在打开时读取 profile 的 `master_token.json`，并据此换取**短期 bearer 凭据**。因此类型化命名空间调用不依赖 `storage_state.json`。
+
+| 凭据 | 用途 |
+|------|------|
+| `master_token.json` | 持久、全账户级凭据；用于换取短期 bearer |
+| 短期 bearer | Android gRPC 请求的实际认证材料，由客户端按需换取 |
+
+<Callout type="warn" title="master token 是高权限凭据">
+  `master_token.json` 是持久、全账户级凭据，可以为多个 Google 服务签发 OAuth 令牌，并且在修改密码后仍然有效，直到被显式撤销。应使用**专用或一次性 Google 账号**，保护 profile 目录，绝不要记录或提交该文件。如果怀疑泄露，请立即在 Google 账户安全设置中撤销相关设备或会话。
+</Callout>
+
+Android 的主运行时**不使用** `NOTEBOOKLM_AUTH_JSON`，也不依赖仅含 cookie 的存储文件。同一个 profile 可以同时包含 `storage_state.json` 和 `master_token.json`，用于同一账户的 Web 与 Android 两条路径。
+
+兼容期内有两个细节需要注意：
+
+- 在 v0.x 的默认策略下，`from_storage(..., backend="android")` 在构建客户端时仍会发送一次首页 GET。因此 Web cookie、网络或首页 token 失败可能仍会在构建阶段暴露。该引导过程不会写入或修复 profile cookie。
+- 已弃用的 `client.rpc_call(...)` 仍接受 Web `RPCMethod` 标识符。它在 Android 上首次使用时会惰性打开一个 Web 兼容 sidecar，并使用 Web cookie；仅有 master token 的 profile 无法使用该包装器。请优先使用类型化命名空间，或 Android 的 `raw.unary(...)` / `raw.unary_stream(...)`。
+
+## 选择后端
+
+| 方式 | 写法 |
+|------|------|
+| CLI 单次调用 | `notebooklm --backend android list --json` |
+| 进程环境变量 | `NOTEBOOKLM_BACKEND=android notebooklm list --json` |
+| Python | `NotebookLMClient.from_storage(backend="android")` |
+| Python 构造器 | `NotebookLMClient(..., backend="android")` |
+
+```python
+from notebooklm import NotebookLMClient
+
+async with NotebookLMClient.from_storage(
+    profile="work", backend="android"
+) as client:
+    assert set(client.backends.values()) == {"android"}
+    notebooks = await client.notebooks.list()
+```
+
+显式参数优先于环境变量，只接受 `web` 和 `android` 两个值。Web 仍然是未选择后端时的默认值。
+
+## 可用的 11 个命名空间
+
+显式选择 Android 后，以下公共命名空间全部由 Android 适配器实现：
+
+| 命名空间 | 能力 |
+|----------|------|
+| `notebooks` | 笔记本创建、复制、读取、重命名、删除 |
+| `sources` | 来源添加、读取、等待、复制、删除 |
+| `artifacts` | Studio 产物生成、轮询、下载、复制、导出 |
+| `chat` | 提问、历史、会话控制、保存回答 |
+| `research` | Web 与 Drive 研究、导入、取消 |
+| `notes` | 笔记 CRUD 与笔记型思维导图 |
+| `mind_maps` | 笔记型与交互式思维导图 |
+| `settings` | 语言、账户限制、用量等设置 |
+| `sharing` | 公开链接、协作者与查看级别 |
+| `labels` | 笔记本内来源标签 |
+| `collections` | 账户级笔记本集合 |
+
+`client.backends` 会报告已安装的命名空间适配器，Android 选择下每一项都是 `android`。需要底层调用时使用 `client.raw.unary(...)` 或 `client.raw.unary_stream(...)`；`client.raw` 是后端选择的，Web 的 `raw.call(...)` 不应与 Android 混用。
+
+## 与 Web 后端的行为差异
+
+大多数类型化方法在 Web 与 Android 上共享同一公共契约，但以下差异是有意保留的，不应视为缺陷：
+
+| 场景 | Android 行为 | Web 行为 |
+|------|--------------|----------|
+| 删除后读取笔记 | `get` / `get_or_none` 表现为不存在 | 可能返回已清空的“墓碑”笔记 |
+| `research.import_sources` | 要求规范的 UUID `task_id`，非规范拼写会被拒绝 | 接受不透明 task id，并要求报告字段完整 |
+| `notebooks.get_raw` | 返回已知字段的 snake_case 字典 | 返回 batchexecute 列表载荷 |
+| `notes.list_mind_maps` | 返回最小兼容行 `[id, content]` | 返回完整笔记行 |
+| `chat.get_conversation_turns` | 返回 `ListChatTurnsResponse` protobuf 消息 | 返回 batchexecute 轮次行 |
+| `artifacts.generate_*` 输入校验 | 在分发前拒绝空来源、非法语言和非字符串指令 | 对部分历史输入保持兼容 |
+| 概念解释报告 | 支持 `ReportFormat.CONCEPT_EXPLANATION` | 不支持该格式 |
+| `.csv`、`.docx`、`.pptx` 上传 | 经 Drive 中转，来源类型显示为 `GOOGLE_DRIVE` | 显示 `CSV`、`DOCX`、`POWERPOINT` |
+| `notebooks.get_toolset_preferences` | 无对应 gRPC 服务，抛出 `UnsupportedOperationError` | 通过 Web 服务读取 |
+| 交互式思维导图语言 | 在请求中编码 `language_code` | 不编码语言槽位 |
+
+部分默认值仍处于独立迁移阶段，例如 `get_prompt(..., require_complete=...)` 和交互式思维导图失败策略。依赖这些边界行为时，请固定版本并在升级后回归测试。
+
+## Live Voice
+
+Live Voice 是仅 Android 提供的实验性能力。它通过双向 gRPC 传输音频字节，不需要 WebRTC，也不需要预先存在的 Audio Overview。调用方负责采集、播放、编解码和重采样；SDK 不会打开麦克风或播放声音。
+
+```python
+import asyncio
+from notebooklm import NotebookLMClient, LiveAudio, LiveTranscript, LiveInterrupted
+
+async def talk(notebook_id, microphone_chunks):
+    async with NotebookLMClient.from_storage(backend="android") as client:
+        async with client.live.connect(notebook_id, transcribe=True) as session:
+            async def send():
+                async for pcm in microphone_chunks:
+                    await session.send_audio(pcm, mime_type="audio/pcm;rate=16000")
+
+            async def consume():
+                async for event in session.events():
+                    if isinstance(event, LiveAudio):
+                        ...  # 使用 event.mime_type 播放 event.data
+                    elif isinstance(event, LiveTranscript):
+                        ...  # 用 event.text 替换 event.segment_id 的显示文本
+                    elif isinstance(event, LiveInterrupted):
+                        ...  # 立即清空调用方排队的播放
+
+            tasks = [asyncio.create_task(send()), asyncio.create_task(consume())]
+            try:
+                done, _ = await asyncio.wait(
+                    tasks, return_when=asyncio.FIRST_COMPLETED
+                )
+                for task in done:
+                    task.result()
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+```
+
+行为要点：
+
+- 入口会等待会话建立，默认超时 30 秒；客户端级操作超时不限制流的生命周期。
+- 输入已用 16 kHz 单声道 PCM16 验证，输出观察为 24 kHz PCM；实际以每个输出事件的 MIME 类型为准。
+- 每个客户端只能有一个会话、一个事件消费者和一个进行中的音频写入；并发写入或消费会抛出 `RuntimeError`。
+- 自动重连被禁用。`reconnect=True` 会在分发前抛出 `UnsupportedOperationError`；go-away 事件会关闭会话。
+- 默认限制包括每次输入 256 KiB、排队输出音频 512 KiB、256 个待处理事件、单次响应与聚合转写文本各 1 MiB，可通过参数调整。
+- Web 后端会立即拒绝 Live Voice。MCP 和 REST 不暴露媒体路径。
+
+## 安全建议
+
+- 为无人值守或长期运行的 Android 部署使用**专用账号**。
+- 将 profile 目录和 `master_token.json` 限制为运行服务的账户可读，CLI 创建时使用 `0600`。
+- 不要把 token 写入日志、错误报告、共享产物存储或不受信任的环境变量。
+- 怀疑泄露时，立即撤销 Google 账户中的相关设备或会话，并重新引导。
+- Android 与 Web 都是对未公开 Google 服务的非官方集成；选择后端不会改变安全性或可用性保证。
+
+## 限制与排查
+
+| 现象 | 处理 |
+|------|------|
+| Android 命令报缺少依赖 | 安装 `notebooklm-py[android]`；一次性引导再安装 `[browser]` |
+| 找不到 `master_token.json` | 对目标 profile 执行 `notebooklm --profile <name> login --master-token --account ...` |
+| `auth check` 显示 Web 正常但 Android 失败 | `auth check` 只验证 Web；Android 需要确认 `android` extra 与 profile 下的 `master_token.json` |
+| 只有 master token 却调用 `rpc_call` 失败 | 该旧包装器仍使用 Web cookie；改用类型化命名空间或 `raw.unary(...)` |
+| 复制 Web 会话到多个 profile | 不支持；每个 profile 需要独立登录，或保留独立的 master token |
+
+Android 后端不会为类型化操作回退到 Web，因此遇到未实现的 Web 专属能力（例如 `get_toolset_preferences`）时会明确抛出 `UnsupportedOperationError`，而不是静默切换传输。
+
+## 相关页面
+
+<Cards>
+  <Card title="Python API 与后端选择" href="/docs/python-api" />
+  <Card title="MCP 服务器" href="/docs/guides/mcp" />
+  <Card title="REST API 服务" href="/docs/guides/rest" />
+</Cards>

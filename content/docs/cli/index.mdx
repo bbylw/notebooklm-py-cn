@@ -1,0 +1,261 @@
+---
+title: CLI 参考
+description: notebooklm 命令行工具的定位、安装方式、命令结构、全局选项、JSON 输出、退出码与环境变量。
+---
+
+`notebooklm` 是 notebooklm-py 提供的命令行入口，覆盖 NotebookLM 的笔记本管理、来源导入、基于来源问答、Studio 内容生成、下载、分享、深度研究与多账户认证。它和 Python API、MCP 服务器、REST 服务器共用同一套业务层，因此命令行为与库调用保持一致。
+
+本页是 CLI 的总览与约定。按功能拆分的完整参数说明见：
+
+<Cards>
+  <Card title="会话与认证" href="/docs/cli/session" />
+  <Card title="笔记本与问答" href="/docs/cli/notebooks-chat" />
+  <Card title="来源、标签、集合与研究" href="/docs/cli/sources" />
+  <Card title="生成、产物与下载" href="/docs/cli/generation" />
+  <Card title="笔记、分享与元数据" href="/docs/cli/notes-admin" />
+</Cards>
+
+## 安装
+
+CLI 用户和 AI Agent 推荐使用 `uv tool` 或 `pipx`，它们把命令安装到独立环境并放入 `PATH`，避免与系统 Python 的依赖冲突：
+
+```bash
+# 推荐：独立环境安装（包含首次登录所需的 Playwright / Chromium）
+uv tool install "notebooklm-py[browser]"
+# 或者
+pipx install "notebooklm-py[browser]"
+
+notebooklm login
+notebooklm auth check --test --json
+```
+
+在虚拟环境中也可以直接使用 `pip`：
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install "notebooklm-py[browser]"
+```
+
+作为库嵌入应用时不需要浏览器与 Playwright：
+
+```bash
+uv add notebooklm-py
+# 或在虚拟环境中
+pip install notebooklm-py
+```
+
+常用可选依赖：
+
+| Extra | 用途 |
+|-------|------|
+| `browser` | 交互式浏览器登录（首次会自动下载 Chromium） |
+| `cookies` | 从已登录的 Chrome / Edge / Firefox / Safari 等导入 cookie |
+| `headless` | 使用 Google master token 无浏览器换取 cookie |
+| `android` | Android 后端与 `--master-token` 引导 |
+| `mcp` | MCP 服务器 |
+| `markdown` | `source fulltext --format markdown` 等 Markdown 能力 |
+| `impersonate` | URL 抓取回退等增强能力 |
+
+完整的 extras 矩阵与平台说明见[安装指南](/docs/getting-started/installation)。
+
+## 命令结构
+
+```bash
+notebooklm [GLOBAL OPTIONS] <command> [OPTIONS] [ARGS]
+```
+
+单个命令由全局选项、命令名和命令自己的参数组成。项目还提供若干命令组：
+
+```text
+source  label  collection  artifact  agent  generate  download
+note    share  research    language  skill   auth      profile  mcp
+```
+
+以及顶层工具命令 `metadata` 与 `doctor`。
+
+## 全局选项
+
+全局选项写在子命令之前，例如 `notebooklm -p work list`。
+
+| 选项 | 说明 | 默认值 |
+|------|------|--------|
+| `-p, --profile NAME` | 使用指定 profile，覆盖 `NOTEBOOKLM_PROFILE` | 活动 profile 或 `default` |
+| `--storage PATH` | 覆盖 `storage_state.json` 的路径 | `$NOTEBOOKLM_HOME/profiles/<profile>/storage_state.json` |
+| `--backend web\|android` | 选择 API 后端，覆盖 `NOTEBOOKLM_BACKEND` | `web` |
+| `-v, --verbose` | 提升日志级别；`-v` 为 INFO，`-vv` 为 DEBUG | - |
+| `--quiet` | 抑制状态输出与 INFO/WARN 日志，仅保留错误；结构化 `--json` 仍会输出 | - |
+| `--version` | 打印版本并退出 | - |
+| `--help` | 打印帮助并退出 | - |
+
+`--quiet` 与 `-v/--vv` 互斥，同时使用会抛出 `UsageError` 并以退出码 `2` 结束。
+
+Android 后端需要安装 Android 运行时，并用 master token 引导 profile：
+
+```bash
+notebooklm --profile work login --master-token --account you@example.com
+notebooklm --profile work --backend android list
+```
+
+浏览器 cookie 与 `NOTEBOOKLM_AUTH_JSON` 只适用于 Web 后端。
+
+## 环境变量
+
+CLI 参数的优先级最高，其次是环境变量，再次是持久化的 profile 配置或上下文，最后是内置默认值。
+
+| 变量 | 作用 | 解析优先级（高 → 低） |
+|------|------|----------------------|
+| `NOTEBOOKLM_HOME` | 所有配置文件的基础目录 | `NOTEBOOKLM_HOME` → `~/.notebooklm` |
+| `NOTEBOOKLM_PROFILE` | 活动 profile 名称 | `-p/--profile` → 该变量 → `config.json` 的 `default_profile` → `default` |
+| `NOTEBOOKLM_NOTEBOOK` | 默认笔记本 ID | `-n/--notebook` → 该变量 → `notebooklm use` 的上下文 → 报错 |
+| `NOTEBOOKLM_AUTH_JSON` | 内联认证 JSON，适合 CI/CD | `--storage` → 该变量 → profile 的 `storage_state.json` |
+| `NOTEBOOKLM_HL` | 产物生成的默认语言 | `--language` → 该变量 → 全局 `config.json` 的 `language` → `en` |
+| `NOTEBOOKLM_BACKEND` | 默认后端 `web` 或 `android` | `--backend` → 该变量 → `web` |
+| `NOTEBOOKLM_LOG_LEVEL` | 包日志级别下限 | `--quiet` → `-v/-vv` → `NOTEBOOKLM_DEBUG_RPC` → 该变量 → `WARNING` |
+| `NOTEBOOKLM_DEBUG_RPC` | 将日志级别设为 DEBUG 的旧开关 | 取值为 `1` 时启用 |
+| `NOTEBOOKLM_QUIET_DEPRECATIONS` | 抑制公共 API 的弃用警告 | 取值为 `1` 时启用 |
+| `NOTEBOOKLM_BASE_URL` | NotebookLM 主机地址 | 仅允许官方个人版与企业版主机 |
+| `NOTEBOOKLM_REFRESH_CMD` | 认证过期时调用的外部刷新命令 | 命令需在写回 `storage_state.json` 后以 `0` 退出 |
+| `NOTEBOOKLM_DISABLE_KEEPALIVE_POKE` | 关闭主动的 cookie 轮换请求 | 取值为 `1` 时禁用 |
+
+`NOTEBOOKLM_NOTEBOOK` 为空或仅含空白字符时视为未设置，避免空的 `export` 阻断 `notebooklm use` 与 `-n` 的解析。完整变量列表与 CI/CD 配置见[配置说明](/docs/configuration)。
+
+## JSON 输出与错误信封
+
+支持 `--json` 的命令会把机器可读结果写到 stdout。文本状态与进度信息在 JSON 模式下改写到 stderr，保证 stdout 只有一份 JSON 文档。
+
+成功时直接输出命令对应的对象。失败时仍然输出 JSON，但进程以非零状态退出：
+
+```json
+{
+  "error": true,
+  "code": "RATE_LIMITED",
+  "message": "Error: Rate limited. Retry after 30s.",
+  "retry_after": 30
+}
+```
+
+`code` 是稳定的机器可读分类，`message` 面向人类，可能随版本调整。部分错误会附带 `id`、`notebook_id`、`retry_after`、`resume_hint` 等字段。
+
+常见错误码：
+
+| `code` | 含义 | 退出码 |
+|--------|------|--------|
+| `AUTH_ERROR` | 认证失败或会话失效 | 1 |
+| `VALIDATION_ERROR` | 参数或输入不合法 | 1 |
+| `CONFIG_ERROR` | 配置错误 | 1 |
+| `NETWORK_ERROR` | 网络请求失败 | 1 |
+| `RATE_LIMITED` | 触发限流 | 1 |
+| `NOT_FOUND` | 资源不存在 | 1 |
+| `NOTEBOOK_LIMIT` | 笔记本数量达到上限 | 1 |
+| `ARTIFACT_TIMEOUT` | 产物等待超时 | 1 |
+| `NOTEBOOKLM_ERROR` | 其他已知库错误 | 1 |
+| `UNCONFIRMED_WRITE` | 写操作结果未确认，重试前应先核对状态 | 继承匹配分支 |
+| `CANCELLED` | 用户按 Ctrl-C 中断 | 130 |
+| `UNEXPECTED_ERROR` | 未处理异常 | 2 |
+
+Click 的解析期错误（例如未知参数、缺少必填值）通常以 `2` 退出；在 `--json` 下会在 stdout 输出 `VALIDATION_ERROR` 信封，同时保留 Click 的退出码。命令体内抛出的后置校验错误使用 `VALIDATION_ERROR` 并以 `1` 退出。
+
+## 退出码
+
+所有命令遵循同一套约定：
+
+| 退出码 | 含义 |
+|-------:|------|
+| `0` | 命令成功 |
+| `1` | 已识别的命令、输入、认证、网络、限流、配置或未找到错误 |
+| `2` | 未预期的内部错误，或 Click 的参数解析错误 |
+| `130` | 用户中断（Ctrl-C / SIGINT） |
+
+两个命令有意采用不同的契约：
+
+| 命令 | 行为 |
+|------|------|
+| `source wait ID` | `0` 表示来源就绪，`1` 表示未找到或处理失败，`2` 表示等待超时 |
+| `source stale ID` | 默认 `0` 表示检查完成、`1` 表示检查出错；加 `--exit-on-stale` 后 `0` 表示过期、`1` 表示新鲜 |
+
+`source get`、`artifact get`、`note get` 在目标不存在时以 `1` 退出（0.8.0 起的行为变化）。在 `--json` 下会得到 `code: "NOT_FOUND"`；文本模式下错误写到 stderr。依赖旧版“退出 0 并打印 not found”的脚本需要改为处理退出码 `1`。
+
+```bash
+notebooklm ask -n "$NOTEBOOK_ID" "Summarize" --json >out.json
+case $? in
+  0) ;;
+  1) jq -r '.code' out.json >&2 ;;
+  2) echo "参数错误或 CLI 缺陷" >&2 ;;
+  130) echo "已取消" >&2 ;;
+esac
+```
+
+退出码的完整映射与迁移说明见上游 `docs/cli-exit-codes.md`；中文站的其他 CLI 页面在涉及特殊契约时会再次提示。
+
+## Shell 补全
+
+`completion` 打印补全脚本，由你决定把它放到哪里：
+
+```bash
+# zsh：文件必须命名为 _notebooklm，并确保所在目录在 $fpath 中
+notebooklm completion zsh > ~/.zfunc/_notebooklm
+
+# bash：从 ~/.bashrc 加载
+notebooklm completion bash > ~/.notebooklm-complete.bash
+echo 'source ~/.notebooklm-complete.bash' >> ~/.bashrc
+
+# fish
+notebooklm completion fish > ~/.config/fish/completions/notebooklm.fish
+```
+
+安装后，`-n/--notebook`、`-s/--source`、`-a/--artifact` 会从活动 profile 的实时 ID 中补全：
+
+```bash
+notebooklm ask -n <TAB>
+notebooklm ask -s <TAB>
+notebooklm download audio -a <TAB>
+```
+
+补全器在无法解析笔记本或认证失败时静默返回，不会向终端打印 traceback。详见[会话与认证](/docs/cli/session#completion)。
+
+## 帮助与版本
+
+```bash
+notebooklm --version
+notebooklm --help
+notebooklm source --help
+notebooklm generate audio --help
+```
+
+每个命令组与子命令都有自己的帮助文本，参数范围、默认值和示例以 `--help` 为准。
+
+## 推荐工作流
+
+```bash
+# 1. 认证
+notebooklm login
+
+# 2. 创建笔记本并设为活动上下文
+notebooklm create "My Research" --use
+
+# 3. 添加来源
+notebooklm source add "https://en.wikipedia.org/wiki/Artificial_intelligence"
+notebooklm source add "./paper.pdf"
+
+# 4. 基于来源问答
+notebooklm ask "What are the key themes?"
+
+# 5. 生成内容（默认异步返回 task_id）
+notebooklm generate audio "make it engaging" --wait
+notebooklm generate quiz --difficulty hard
+
+# 6. 下载产物
+notebooklm download audio ./podcast.m4a
+notebooklm download quiz --format markdown ./quiz.md
+```
+
+面向脚本与 Agent 的建议：
+
+1. 用 `-n/--notebook`、`NOTEBOOKLM_NOTEBOOK` 或 `notebooklm use` 固定目标笔记本，解析优先级为 `-n` > 环境变量 > 活动上下文。
+2. 生成类命令默认不等待，拿 `task_id` 后用 `artifact poll` 单次查询，或用 `artifact wait` 在后台阻塞。
+3. 全程使用 `--json` 并以 `code` 分支，不要解析人类可读文本。
+4. CI 中使用 `--quiet` 保持日志干净，同时保留错误与 JSON 输出。
+5. 长提示词用 `--prompt-file PATH`（`-` 表示 stdin），避免 shell 长度限制。
+
+下一步可以继续阅读[会话与认证](/docs/cli/session)，或直接查阅[配置说明](/docs/configuration)与 [MCP 指南](/docs/guides/mcp)。

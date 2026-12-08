@@ -1,0 +1,350 @@
+---
+title: 整理、分享与导出
+description: 使用标签、集合、分享、元数据导出、Studio 产物导出与复制能力，组织 NotebookLM 内容并交付给他人。
+---
+
+NotebookLM 的内容组织分为几个不同层级：标签（label）在单个笔记本内分组来源，集合（collection）在账户级别分组笔记本，分享（share）控制外部访问，复制（copy）把内容迁移到其他笔记本，导出（export）则把结果交付到 Google Docs、Google Sheets 或本地文件。
+
+| 能力 | 作用范围 | 典型命令 |
+|------|----------|----------|
+| 来源标签 | 笔记本内的来源 | `notebooklm label ...` |
+| 集合 | 账户级别的笔记本分组 | `notebooklm collection ...` |
+| 分享 | 公开链接与协作者权限 | `notebooklm share ...` |
+| 元数据 | 笔记本信息与简化来源清单 | `notebooklm metadata` |
+| Studio 导出 | 报告到 Docs、数据表到 Sheets | `notebooklm artifact export ...` |
+| 复制 | 笔记本、来源、Studio 产物 | `notebooklm copy`、`source copy`、`artifact copy` |
+
+## 来源标签
+
+标签是**笔记本内**的主题分组，类似“论文集”“访谈记录”。一个来源可以属于多个标签，标签之间可以重叠。标签只保存来源 ID 列表，来源本身不反向引用标签。
+
+| 命令 | 参数 | 选项 | 示例 |
+|------|------|------|------|
+| `label list` | 无 | `--json` | `notebooklm label list` |
+| `label sources` | 标签 ID 或名称 | `--json` | `notebooklm label sources Papers` |
+| `label generate` | 无 | `--scope all\|unlabeled`、`-y/--yes`、`--json` | `notebooklm label generate --scope unlabeled` |
+| `label create` | 标签名称 | `--emoji`、`--json` | `notebooklm label create "Papers"` |
+| `label rename` | 标签引用、新名称 | `--json` | `notebooklm label rename Papers "Research Papers"` |
+| `label emoji` | 标签引用、表情字符 | `--json` | `notebooklm label emoji Papers "<emoji>"` |
+| `label add` | 标签引用、一个或多个来源 ID | `--json` | `notebooklm label add Papers src123 src456` |
+| `label remove` | 标签引用、一个或多个来源 ID | `--json` | `notebooklm label remove Papers src123` |
+| `label delete` | 一个或多个标签引用 | `-y/--yes`、`--json` | `notebooklm label delete Papers -y` |
+
+所有 `label` 子命令都接受 `-n/--notebook ID`。标签引用可以是完整 ID、唯一前缀，或精确名称；名称有歧义时，命令会列出匹配的 ID、表情和来源数量，便于你改用 ID 重试。
+
+### 生成标签
+
+```bash
+# 默认：只为尚未打标签的来源生成标签，安全
+notebooklm label generate
+
+# 显式指定安全范围
+notebooklm label generate --scope unlabeled
+
+# 破坏性：清空并重建所有标签
+notebooklm label generate --scope all -y
+```
+
+<Callout type="warn" title="generate --scope all 会重建 ID">
+  `label generate --scope all` 会清空现有标签并用**新的标签 ID**重建全部标签，属于破坏性操作，必须传 `-y/--yes` 或交互确认。任何保存了旧标签 ID 的外部脚本、书签或自动化都需要重新解析标签。
+</Callout>
+
+`--scope unlabeled` 是默认值，只处理当前未打标签的来源，不会破坏已有分组，无需确认。
+
+### 手动维护成员
+
+```bash
+# 创建空标签
+notebooklm label create "Papers"
+# 追加来源：已有成员保留，标签之间允许重叠
+notebooklm label add Papers src123 src456
+# 仅从标签中移除来源，来源仍留在笔记本中
+notebooklm label remove Papers src123
+# 删除标签本身，来源不会被删除，只会变成未打标签
+notebooklm label delete Papers -y
+```
+
+`label add` 是追加语义，不会把来源从其他标签中移除。`label remove` 只解除该标签的成员关系。`label delete` 只删除标签对象，不会删除来源。
+
+### 按标签筛选来源
+
+```bash
+notebooklm source list --label Papers
+notebooklm source list --label Papers --json
+```
+
+`--label` 是只读的保存选择过滤器，接受标签 ID、唯一前缀或精确名称。
+
+### Python API
+
+```python
+# 安全地给未打标签的来源分组
+labels = await client.labels.generate(nb_id)
+
+# 创建、追加、展开成员
+papers = await client.labels.create(nb_id, "Papers", emoji="")
+await client.labels.add_sources(nb_id, papers.id, [source_id])
+members = await client.labels.sources(nb_id, papers.id)
+
+# 重命名保留原表情；set_emoji 单独修改表情
+await client.labels.rename(nb_id, papers.id, "Research Papers")
+await client.labels.set_emoji(nb_id, papers.id, emoji)
+
+# 删除标签；来源变为未打标签，不会被删除
+await client.labels.delete(nb_id, papers.id)
+```
+
+`add_sources` 与 `remove_sources` 会为每个 ID 发送一次 `UPDATE_LABEL`（服务端每次只接受第一个 ID），因此跨多个 ID 不是原子操作。`return_object=False` 可以跳过重新读取标签，但仍会执行存在性检查。
+
+## 集合
+
+集合是**账户级别**的笔记本分组，类似播放列表。一个笔记本可以属于多个集合。集合与标签的区别：
+
+- 标签分组的是**笔记本内的来源**，需要 `-n/--notebook`。
+- 集合分组的是**整个笔记本**，因此 `collection` 命令不接受 `-n/--notebook`。
+
+| 命令 | 参数 | 选项 | 示例 |
+|------|------|------|------|
+| `collection list` | 无 | `--json` | `notebooklm collection list` |
+| `collection notebooks` | 集合 ID 或名称 | `--json` | `notebooklm collection notebooks "Research Q3"` |
+| `collection create` | 集合名称 | `--json` | `notebooklm collection create "Research Q3"` |
+| `collection rename` | 集合引用、新名称 | `--json` | `notebooklm collection rename "Research Q3" "Research Q4"` |
+| `collection add` | 集合引用、一个或多个笔记本 ID | `--json` | `notebooklm collection add "Research Q3" nb123 nb456` |
+| `collection remove` | 集合引用、一个或多个笔记本 ID | `--json` | `notebooklm collection remove "Research Q3" nb123` |
+| `collection delete` | 一个或多个集合引用 | `-y/--yes`、`--json` | `notebooklm collection delete "Research Q3" -y` |
+
+```bash
+notebooklm collection create "Research Q3"
+notebooklm collection add "Research Q3" nb123 nb456
+# 只解除成员关系，笔记本不会被删除
+notebooklm collection remove "Research Q3" nb123
+# 删除集合本身，成员笔记本仍然存在
+notebooklm collection delete "Research Q3" -y
+```
+
+<Callout type="warn" title="collection create 的结果不是所有权凭据">
+  当前服务端响应无法把返回的集合行与本次创建调用关联起来，因此 `collection create` 在发出一次创建后，会以“未知写入结果”错误退出。请先执行 `collection list`，人工确认目标集合的 ID 后再继续使用。返回的候选 ID 只是用于核对的候选，不代表本调用拥有该集合。
+</Callout>
+
+### Python API
+
+```python
+from notebooklm import CollectionError
+
+try:
+    await client.collections.create("Research Q3")
+except CollectionError as error:
+    # 仅用于核对，不能当作本次创建的归属证明
+    print(error.reconciliation_candidates)
+
+await client.collections.add_notebooks(research_id, [nb_id])
+for coll in await client.collections.list():
+    print(f"{coll.id}: {coll.name} ({len(coll.notebook_ids)} notebooks)")
+members = await client.collections.notebooks(research_id)
+
+# 先解除成员关系，再删除集合
+await client.collections.remove_notebooks(research_id, [nb_id])
+await client.collections.delete(research_id)
+```
+
+集合创建时没有表情字段；网页端设置的表情会在 `rename` 时保留。
+
+## 分享
+
+分享命令管理公开链接和协作者权限。
+
+```bash
+# 查看状态
+notebooklm share status
+# 开启或关闭公开链接
+notebooklm share public --enable
+notebooklm share public --disable
+# 设置查看者可见范围
+notebooklm share view-level full     # 聊天、来源、笔记
+notebooklm share view-level chat     # 仅聊天界面
+# 添加、更新、移除协作者
+notebooklm share add user@example.com --permission editor
+notebooklm share update user@example.com --permission editor
+notebooklm share remove user@example.com
+```
+
+所有 `share` 子命令都接受 `-n/--notebook ID` 和 `--json`。
+
+| 权限 | 访问范围 |
+|------|----------|
+| `viewer` | 只读，默认值 |
+| `editor` | 可以编辑笔记本内容 |
+
+| 查看级别 | 查看者可见内容 |
+|----------|----------------|
+| `full` | 聊天、来源和笔记 |
+| `chat` | 仅聊天界面 |
+
+### 权限写入是 upsert
+
+`share add` 和 `share update` 最终都落到同一套“设置用户权限”的批量写入上：
+
+- 尚未分享的邮箱会被添加，已有权限的邮箱会被覆盖。
+- 同一批中重复出现同一个邮箱会被客户端拒绝并抛出 `ValueError`，因为服务端不会给出可靠的第一条或最后一条生效规则。
+- 批量移除只有在**所有**目标当前都被分享时才成立；只要有一个邮箱不存在，服务端可能丢弃整个请求且不报告失败。因此移除操作应逐个执行，并在前后读取分享状态核对。
+- Web 后端会回读分享状态验证每个用户和权限；缺失收件人、权限错误或不完整记录会抛出带 `unconfirmed=True` 的 `RPCError`。重试前先检查 `share status`，因为邀请邮件可能已经发出。
+
+### Python API
+
+```python
+from notebooklm import SharePermission, ShareViewLevel
+
+status = await client.sharing.get_status(notebook_id)
+print(status.is_public)
+print([user.email for user in status.shared_users])
+
+# 开启公开链接并获取链接
+status = await client.sharing.set_public(notebook_id, True)
+print(status.share_url)
+
+await client.sharing.set_view_level(notebook_id, ShareViewLevel.CHAT_ONLY)
+
+# 一次设置多个用户（不会重复添加已有用户）
+await client.sharing.set_users(
+    notebook_id,
+    [
+        ("viewer@example.com", SharePermission.VIEWER),
+        ("editor@example.com", SharePermission.EDITOR),
+    ],
+    notify=True,
+)
+
+await client.sharing.update_user(
+    notebook_id, "colleague@example.com", SharePermission.EDITOR
+)
+await client.sharing.remove_user(notebook_id, "colleague@example.com")
+await client.sharing.set_public(notebook_id, False)
+```
+
+`SharePermission.OWNER` 表示完全控制，只读且不能被分配。
+
+## 元数据导出
+
+`metadata` 用于把笔记本信息和简化来源清单导出给脚本或其他系统：
+
+```bash
+# 当前笔记本
+notebooklm metadata
+
+# 指定笔记本
+notebooklm metadata -n abc123
+
+# 机器可读输出
+notebooklm metadata -n abc123 --json
+```
+
+人类可读输出包含笔记本标题、ID、创建时间、访问角色，以及来源数量与每个来源的类型、标题和 URL。`--json` 输出同一份结构化数据，适合生成清单、审计或同步到外部系统。
+
+Python 对应方法：
+
+```python
+# 笔记本信息 + 来源清单
+metadata = await client.notebooks.get_metadata(nb_id)
+print(metadata.title, metadata.role)
+for source in metadata.sources:
+    print(source.kind.value, source.title, source.url)
+
+# 解析后的摘要与建议主题；get_summary() 返回未解析的摘要文本
+description = await client.notebooks.get_description(nb_id)
+print(description.summary)
+```
+
+`get_metadata()` 会并发读取笔记本详情与来源列表，因此会产生两次读取请求。
+
+## 导出 Studio 产物到 Docs / Sheets
+
+```bash
+notebooklm artifact export art123 --title "气候简报" --type docs
+notebooklm artifact export art123 --title "研究数据" --type sheets
+notebooklm artifact export art123 --title "研究数据" --type sheets --json
+```
+
+`--type` 默认是 `docs`。`--title` 是必填项。导出成功后返回 Google Docs 或 Google Sheets 的链接。
+
+Python 对应方法：
+
+```python
+from notebooklm import ExportType
+
+# 报告导出到 Docs
+result = await client.artifacts.export_report(
+    nb_id, artifact_id="report_123", title="研究简报",
+    export_type=ExportType.DOCS,
+)
+
+# 数据表导出到 Sheets
+result = await client.artifacts.export_data_table(
+    nb_id, artifact_id="table_456", title="研究数据"
+)
+```
+
+`ExportType.DOCS` 对应 Google Docs，`ExportType.SHEETS` 对应 Google Sheets。`export()` 的 `content=` 是仅关键字参数，用于直接导出内联文本，不需要预先存在的产物。
+
+<Callout type="info" title="数据表的新建已不可用">
+  NotebookLM Studio 已不再支持创建新的 Data Table。`generate data-table` 会给出警告；已有数据表仍可通过 `download data-table` 导出为 CSV，也可以通过 `artifact export` 导出到 Google Sheets。需要新的表格内容时，可让 `ask` 直接输出 CSV 文本。
+</Callout>
+
+## 复制笔记本、来源与产物
+
+### 复制整个笔记本
+
+```bash
+notebooklm copy "研究 - 副本"
+notebooklm copy "研究 - 副本" -n abc123
+notebooklm copy "研究 - 副本" --use --json
+```
+
+`copy` 会创建新笔记本，并复制源笔记本的来源与 Studio 产物。默认不改变当前活动笔记本；`--use` 会把副本设为活动上下文。`--json` 输出包含 `source_notebook_id`、`notebook`，使用 `--use` 时还包含 `active_notebook_id`。
+
+<Callout type="warn" title="复制没有幂等令牌">
+  `CopyProject` 不支持调用方提供的幂等令牌，客户端也会禁用内部传输重试，以避免响应丢失后创建出第二份副本。如果调用在服务端已提交后失败，不要盲目重试；先执行 `notebooklm list`，确认副本是否已经存在并人工消除歧义。
+</Callout>
+
+### 复制来源与产物到其他笔记本
+
+```bash
+# 把一个或多个来源复制到目标笔记本
+notebooklm source copy src1 src2 --to 1a2b3c
+
+# 把一个或多个 Studio 产物复制到目标笔记本
+notebooklm artifact copy art1 --to 1a2b3c
+```
+
+两者都会打印“原始 ID 到副本 ID”的对应关系。复制是追加操作，不会移动或删除原始内容。
+
+部分失败时：
+
+- 成功复制的条目已经提交，无法通过重试回滚。
+- 未复制的 ID 会在文本输出中列出；`--json` 输出中位于 `not_copied` 字段。
+- 命令以退出码 `1` 结束，表示这是部分成功。
+
+Python 侧：
+
+```python
+# 来源复制：返回每个原始 ID 与副本的配对
+pairs = await client.sources.copy(
+    source_notebook_id, ["src1", "src2"], target_notebook_id
+)
+
+# 产物复制：返回每个原始 ID 与目标笔记本中新行的配对
+artifact_pairs = await client.artifacts.copy(
+    source_notebook_id, ["art1"], target_notebook_id
+)
+```
+
+- `sources.copy` 在没有任何来源被复制时抛出 `SourceNotFoundError`；部分复制会返回已有结果并记录警告。
+- `artifacts.copy` 在没有任何产物被复制时抛出 `ArtifactNotFoundError`；部分复制会返回结果并记录警告，因为已命名的副本已经提交。
+- 目标笔记本必须已存在，复制不会自动创建目标。
+
+## 相关页面
+
+<Cards>
+  <Card title="CLI：笔记与管理命令" href="/docs/cli/notes-admin" />
+  <Card title="Python API 概览" href="/docs/python-api" />
+  <Card title="Android 后端差异" href="/docs/guides/android" />
+</Cards>

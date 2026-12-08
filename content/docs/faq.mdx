@@ -1,0 +1,150 @@
+---
+title: 常见问题
+description: 关于 notebooklm-py 的官方身份、费用、与网页版的差异、语言支持、产物导出、Android 后端、MCP/REST 选择与数据存放的高频问答。
+---
+
+本页回答使用 `notebooklm-py` 时最常见的疑问。涉及具体命令与错误的排查，请转到[故障排除](/docs/troubleshooting)。
+
+## 这是 Google 官方项目吗？
+
+不是。`notebooklm-py` 是社区维护的非官方项目，与 Google 没有隶属关系，也未获得 Google 背书。它通过逆向工程得到的未公开接口驱动 NotebookLM（现已更名为 Gemini Notebook）。这意味着 Google 可以随时更改接口，项目不提供稳定性承诺、弃用通知或 SLA。
+
+## 使用它需要付费吗？
+
+分两层看：
+
+- **库本身免费**：`notebooklm-py` 以 MIT 许可证发布，不收取费用。
+- **NotebookLM 服务受账号配额约束**：你能创建多少笔记本、每个笔记本能放多少来源、每天能生成多少音频/视频/测验，取决于 Google 账号的订阅层级。库不会绕过、增加或代理这些配额。
+
+用 `notebooklm usage` 可以查看实时计算用量与重置时间，`notebooklm usage --json` 可导出完整快照（含分类）。Google 的限额表会变化，且部分功能只发布“Limited / More / High”这类定性描述，不发布具体数字。
+
+## 与 NotebookLM 网页版有什么区别？
+
+网页版适合人工阅读、提问与点击生成；`notebooklm-py` 适合**编程、批量和导出**。两者驱动同一个底层服务，因此问答质量和生成质量一致，差异主要在操作方式与产物处理：
+
+| 能力 | 网页版 | notebooklm-py |
+| --- | --- | --- |
+| 批量导入来源 | 逐个添加 | 脚本批量添加 URL、文件、Drive、YouTube |
+| 批量下载产物 | 逐个下载 | 一次下载某一类型的全部产物 |
+| 测验/抽认卡导出 | 有限 | JSON、Markdown、HTML |
+| 思维导图 | 界面查看 | 导出层级 JSON |
+| 数据表 | 界面查看 | 导出 CSV |
+| 幻灯片 | 下载 | PDF 或 PPTX，支持逐页修改 |
+| 会话历史 | 界面查看 | 整段保存为笔记本笔记 |
+| 分享与权限 | 界面操作 | 编程式管理 |
+| Agent 集成 | 无 | MCP、REST、CLI、Python API |
+
+网页版仍在快速演进，某些新功能可能先出现在网页端；本库通常会在后续版本跟进。
+
+## 支持哪些语言？
+
+- **产物输出语言**：CLI 的 `notebooklm language list` 会列出 80 种以上支持的语言及其原生名称。
+- **音频概览**：支持 50 种以上语言。
+- **全局语言设置**：`notebooklm language set zh_Hans` 设置简体中文。语言是**全局配置**，影响账号下所有笔记本，不属于单个 profile。
+- **单次覆盖**：音频、视频、报告、信息图、幻灯片、数据表、思维导图等生成命令支持 `--language`。
+- **测验与抽认卡**：从 v0.8.7 起支持 `--language`，但只有显式传入时才发送；`NOTEBOOKLM_HL` 与全局配置不会自动应用于这两类产物。
+
+解析优先级通常为：`--language` → `NOTEBOOKLM_HL` → 全局 `config.json` → `en`。测试与抽认卡的规则例外见上。
+
+## 能把所有产物都导出来吗？
+
+可以导出本库支持的全部产物类型：
+
+| 产物 | 格式 |
+| --- | --- |
+| 音频概览 | MP3 |
+| 视频概览 | MP4 |
+| 幻灯片 | PDF、PPTX |
+| 信息图 | PNG |
+| 测验 | JSON、Markdown、HTML |
+| 抽认卡 | JSON、Markdown、HTML |
+| 报告 | Markdown |
+| 数据表 | CSV |
+| 思维导图 | JSON |
+
+支持单件下载，也支持批量下载某一类型的全部产物。下载链接是临时的，通常几小时内过期；脚本应在下载前重新获取最新产物列表，而不是长期保存 URL。
+
+<Callout type="warn" title="Data Table 的新建限制">
+NotebookLM Studio 已不再支持**创建新的** Data Table。既有表格仍可列出与下载；需要新的表格数据时，可让对话从来源提取 CSV 文本。详见[故障排除](/docs/troubleshooting)。
+</Callout>
+
+## 支持 Android 吗？
+
+支持，但它是**可选后端**，不是独立的手机应用。自 v0.8.2 起，Python SDK、CLI、MCP 与 REST 都可以选择 Android 传输：
+
+```bash
+pip install "notebooklm-py[android,browser]"
+notebooklm login --master-token --account you@example.com
+notebooklm --backend android list --json
+```
+
+Android 后端直接调用 NotebookLM 的移动 gRPC 服务，用 `master_token.json` 按需换取短期 bearer token，不依赖浏览器 Cookie、Web 构建标签或 RPC ID。全部 11 个公开命名空间都可用，且不会回退到 Web 传输。
+
+代价是 master token 是权限更高的持久凭据，应使用专用账号并严格保护。Web 仍是默认后端；两者都建立在未公开接口上。
+
+## MCP 与 REST 应该选哪个？
+
+| 需求 | 选择 |
+| --- | --- |
+| 接入 Claude Desktop/Code、Codex 等支持 MCP 的 Agent | **MCP Server** |
+| 让 claude.ai / ChatGPT 通过远程连接器访问 | **MCP Server**（经 Cloudflare/Tailscale 隧道自托管） |
+| 自己写服务，通过 HTTP 调用 | **REST Server** |
+| 需要从任意 HTTP 客户端调用，且不想为每次操作启动 CLI 进程 | **REST Server** |
+| 需要浏览器式 OAuth 登录与工具发现 | **MCP Server** |
+| 需要简单的 bearer token 保护 | **REST Server** |
+
+两者都是实验性、单租户适配器，不是多租户产品，也不在语义化版本的稳定性保证范围内。REST 绑定非回环地址时必须配置 `NOTEBOOKLM_SERVER_TOKEN`，每个 `/v1` 请求都需要 bearer；MCP 支持本地 stdio 与 HTTP 传输，远程部署需要自行处理隧道、OAuth 与访问控制。
+
+如果只是脚本自动化，CLI 往往比两者都简单；如果是 Python 应用内部集成，直接使用 Python API 最合适。
+
+## 数据存在哪里？
+
+- **凭据**：默认保存在本机 `~/.notebooklm/profiles/<profile>/`，包括 `storage_state.json`、`master_token.json`、`context.json` 与 `browser_profile/`。库不会把凭据发送给任何第三方。
+- **笔记本、来源、对话与生成产物**：保存在你的 Google 账号下，由 Google 的基础设施存储与处理。本库不运营中转服务器，也不维护云端数据库。
+- **导出文件**：下载到你指定的本地路径。
+- **日志**：由你运行命令的环境决定；库本身不会上传日志。
+
+因此，“数据在哪”主要取决于你的 Google 账号与本地凭据管理，而不是本库的服务器。
+
+## Google 改了 API 怎么办？
+
+这是使用非官方接口的固有风险。项目的应对方式：
+
+1. **补丁版本修复 RPC ID**：Google 更改内部 RPC 方法 ID 时，项目会以 PATCH 版本发布修复。用户应始终使用最新的补丁版本。
+2. **自补丁覆盖**：部分 RPC ID 可以通过 `NOTEBOOKLM_RPC_OVERRIDES` 临时覆盖，具体格式见上游文档。
+3. **自动健康检查**：上游有针对 RPC 的自动化健康检查，用于尽早发现接口漂移。
+4. **报告问题**：若读取正常而写入失败，且网页版仍可用，通常是请求载荷格式变化。按[故障排除](/docs/troubleshooting)中的说明提供脱敏后的 `f.req` 载荷，有助于快速修复。
+
+升级命令：
+
+```bash
+uv tool upgrade notebooklm-py
+# 或
+pip install -U notebooklm-py
+```
+
+## 可以用于商业项目吗？
+
+MIT 许可证允许商业使用、修改与再分发，但需要注意：
+
+- 本项目**不提供任何担保**，也不对因接口变化、限流或数据丢失造成的损失负责。
+- 它使用未公开的 Google 接口，可能违反 Google 的服务条款或给账号带来风险；商用前应自行做法律与合规评估。
+- 不应把“库是 MIT”理解为“Google 服务可无条件商用”。NotebookLM 服务本身受 Google 的条款与配额约束。
+- 生产系统应设计降级路径、重试与超时，并避免把关键流程唯一地依赖在未公开接口上。
+
+## 常见误解
+
+- **“它是 Google 官方 SDK。”** 不是。官方没有提供这套 Python 接口，本项目是社区逆向实现的。
+- **“用了它就没有配额限制。”** 不会。限流与配额由 Google 服务端执行，库只负责调用与重试。
+- **“所有操作都需要 Playwright。”** 不需要。只有交互式 `notebooklm login` 与显式启用的浏览器恢复路径需要；普通 RPC、生成、下载、无头服务器与库模式都不需要。
+- **“生成的内容存在本地。”** 不是。内容存储在你的 Google 账号下；库只负责调用与下载。
+- **“master token 只是另一种 Cookie。”** 不是。它可以签发新会话，权限更高，泄露后果更严重。
+- **“MCP/REST 可以直接暴露到公网。”** 不建议。它们是实验性单租户适配器，公网部署必须自行加上 TLS、认证与网络隔离。
+- **“名字叫 notebooklm-py，所以只支持 NotebookLM 旧域名。”** 产品已更名为 Gemini Notebook，但库继续驱动同一服务，包名保持不变。
+
+## 还有问题？
+
+- 先阅读[故障排除](/docs/troubleshooting)与[配置](/docs/configuration)。
+- 部署到服务器或共享环境前阅读[安全](/docs/security)。
+- 查看[更新日志](/docs/changelog)确认问题是否已在较新版本修复。
+- 搜索或提交上游 [GitHub Issues](https://github.com/teng-lin/notebooklm-py/issues)。

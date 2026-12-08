@@ -1,0 +1,278 @@
+---
+title: REST API 服务
+description: 以实验性 FastAPI 服务在本机暴露 NotebookLM 的 HTTP 路由，用于脚本、代理和自动化集成。
+---
+
+REST API 服务是与 CLI 共用同一套传输中立核心的本地 HTTP 接口。它适合“喂入笔记本、生成产物、再下载结果”这类自动化流程，而不必为每次调用启动一个 CLI 进程。
+
+<Callout type="warn" title="实验性接口">
+  REST 服务器与 MCP 适配器一样属于实验性功能：`/v1` 接口及其行为可能在次版本发布中变化，并且**不包含**在公共 API 兼容性保证中。依赖它做自动化时请固定版本。服务器每次启动都会打印实验性警告。
+</Callout>
+
+## 安装与前置条件
+
+```bash
+uv tool install "notebooklm-py[server]"
+# 或者：
+pipx install "notebooklm-py[server]"
+```
+
+`server` extra 会安装 FastAPI、Uvicorn 和 python-multipart。
+
+服务器需要一个已经完成登录的账户，通常来自：
+
+```bash
+notebooklm login
+```
+
+即 `storage_state.json`。服务器进程持有一个账户，**不会自己执行浏览器登录**；需要多账户时使用多 profile 模式。
+
+## 启动服务
+
+```bash
+export NOTEBOOKLM_SERVER_TOKEN="$(openssl rand -hex 32)"   # 必需
+notebooklm-server --host 127.0.0.1 --port 8000
+```
+
+`NOTEBOOKLM_SERVER_TOKEN` 没有默认值；未设置时服务器拒绝启动（fail closed）。默认只绑定回环地址 `127.0.0.1`，端口为 `8000`。
+
+### 配置项
+
+配置从 `NOTEBOOKLM_SERVER_*` 环境变量读取，也可以被同名命令行参数覆盖：
+
+| 环境变量 | 默认值 | 用途 |
+|----------|--------|------|
+| `NOTEBOOKLM_SERVER_TOKEN` | 未设置 | 每个请求必须携带的 bearer token，**必填** |
+| `NOTEBOOKLM_SERVER_PROFILES` | 未设置 | 逗号分隔的 profile 列表；多于一个时每个 `/v1` 请求都必须带 `X-NotebookLM-Profile` |
+| `NOTEBOOKLM_SERVER_HOST` | `127.0.0.1` | 绑定地址；非回环地址默认拒绝 |
+| `NOTEBOOKLM_SERVER_PORT` | `8000` | 绑定端口 |
+| `NOTEBOOKLM_SERVER_ALLOW_EXTERNAL_BIND` | 未设置 | 设为 `1` 才允许绑定非回环地址，仅应在可信反向代理后使用 |
+| `NOTEBOOKLM_SERVER_SOURCE_MUTATION_CONCURRENCY` | `4` | 来源创建/重命名/删除/批处理并发上限 |
+| `NOTEBOOKLM_SERVER_SOURCE_WAIT_CONCURRENCY` | `4` | 来源等待并发上限 |
+| `NOTEBOOKLM_SERVER_GENERATION_CONCURRENCY` | `2` | 产物生成/重试并发上限 |
+| `NOTEBOOKLM_SERVER_DOWNLOAD_CONCURRENCY` | `2` | 产物下载并发上限 |
+| `NOTEBOOKLM_SERVER_RESEARCH_CONCURRENCY` | `2` | 研究启动/取消/导入并发上限 |
+| `NOTEBOOKLM_SERVER_CHAT_CONCURRENCY` | `4` | 阻塞式聊天并发上限 |
+
+并发限制是昂贵操作的背压机制，不会限制 `/healthz` 或轻量的读取、列表、轮询路由。
+
+## 认证与配置
+
+每个 `/v1` 路由都要求：
+
+```http
+Authorization: Bearer <NOTEBOOKLM_SERVER_TOKEN>
+Host: 127.0.0.1:8000
+```
+
+`Host` 必须是回环地址，这是 DNS rebinding 防护的一部分。唯一的公开、无 token 路由是 `GET /healthz`，它只返回存活状态：
+
+```bash
+curl http://127.0.0.1:8000/healthz
+# {"ok": true}
+```
+
+即使 NotebookLM 客户端打开失败，`/healthz` 仍返回 `{"ok": true}`；它不表示上游可用性。自动生成的 `/docs` 和 `/openapi.json` schema UI 已禁用，否则它们会在无 token 的情况下可达。
+
+### 多账户
+
+单 profile 模式下，请求中的 profile 头会被忽略。显式配置多个 profile 后，每个 `/v1` 请求（包括 `/v1/server/info`）都必须选择且只能选择一个 profile：
+
+```bash
+notebooklm-server --profiles work,personal
+
+curl -H "Authorization: Bearer $NOTEBOOKLM_SERVER_TOKEN" \
+     -H "X-NotebookLM-Profile: work" \
+     http://127.0.0.1:8000/v1/notebooks
+```
+
+| 情况 | 响应 |
+|------|------|
+| 缺少选择头 | `400 profile_required` |
+| 未知 profile | `404 unknown_profile` |
+| 多个选择头值 | `400 invalid_profile` |
+
+多 profile 模式没有默认账户。响应会随选择头变化并带 `Cache-Control: no-store`，代理与客户端缓存键必须保留所选 profile。profile 选择是**路由**，不是授权：服务器 bearer token 可以访问所有已配置 profile。
+
+Web 多 profile 要求每个 profile 拥有自己的 `storage_state.json`，或拥有可读的 `master_token.json`（服务器会为其换取新的 Web 会话）。复制同一个 Web 会话会被拒绝。Android 多 profile 要求每个 profile 都有有效的 `master_token.json`。同一账户的多个 profile 仍共享 Google 账户配额。
+
+`/v1/server/info` 报告所选 profile 的凭据存在情况、启动错误和 `ready` 状态；`?include_account=true` 还会尝试恢复并读取账户设置。公开的 `/healthz` 始终只做最小存活探测。
+
+## 核心路由
+
+下表按上游服务器实际挂载的 `/v1` 路由整理。长任务采用“创建后轮询资源”的模式。
+
+| 路由 | 方法 | 说明 |
+|------|------|------|
+| `/healthz` | `GET` | 公开存活探测，不需要 token |
+| `/v1/server/info` | `GET` | 服务器与所选 profile 状态；`?include_account=true` 包含账户信息 |
+| `/v1/notebooks` | `GET`、`POST` | 列出、创建笔记本 |
+| `/v1/notebooks/{id}` | `GET`、`DELETE` | 读取、删除笔记本 |
+| `/v1/notebooks/{id}/suggested-prompts` | `GET` | 获取建议提问 |
+| `/v1/notebooks/{id}/sources` | `GET` | 列出来源 |
+| `/v1/notebooks/{id}/sources/url` | `POST` | 通过 URL 添加来源 |
+| `/v1/notebooks/{id}/sources/text` | `POST` | 添加粘贴文本来源 |
+| `/v1/notebooks/{id}/sources/file` | `POST` | multipart 文件上传，保留原文件名与 content-type |
+| `/v1/notebooks/{id}/sources/drive` | `POST` | 添加 Google Drive 来源 |
+| `/v1/notebooks/{id}/sources/batch` | `POST` | 批量添加 URL，逐项返回提交状态 |
+| `/v1/notebooks/{id}/sources/wait` | `POST` | 等待来源处理完成 |
+| `/v1/notebooks/{id}/sources/{source_id}` | `GET`、`DELETE` | 读取、删除单个来源 |
+| `/v1/notebooks/{id}/sources/{source_id}/content` | `GET` | 读取来源索引内容 |
+| `/v1/notebooks/{id}/notes` | `GET`、`POST` | 列出、创建笔记 |
+| `/v1/notebooks/{id}/notes/{note_id}` | `GET`、`PUT`、`DELETE` | 读取、更新、删除笔记 |
+| `/v1/notebooks/{id}/chat` | `POST` | 阻塞式提问，返回完整回答，不支持流式 |
+| `/v1/notebooks/{id}/chat/configure` | `POST` | 配置聊天模式、目标或回答长度 |
+| `/v1/notebooks/{id}/artifacts` | `GET`、`POST` | 列出产物；创建生成任务 |
+| `/v1/notebooks/{id}/artifacts/{task_id}` | `GET` | 轮询生成任务或产物状态 |
+| `/v1/notebooks/{id}/artifacts/{artifact_id}/prompt` | `GET` | 读取生成该产物所用的提示词 |
+| `/v1/notebooks/{id}/artifacts/{artifact_id}/retry` | `POST` | 原地重试失败的产物 |
+| `/v1/notebooks/{id}/artifacts/{artifact_id}` | `DELETE` | 删除产物 |
+| `/v1/notebooks/{id}/artifacts/download` | `POST` | 下载产物 |
+| `/v1/notebooks/{id}/research` | `POST` | 启动研究，返回 `poll_id` |
+| `/v1/notebooks/{id}/research/{run_id}` | `GET`、`DELETE` | 查询状态、取消研究 |
+| `/v1/notebooks/{id}/research/{run_id}/import` | `POST` | 导入研究来源 |
+| `/v1/notebooks/{id}/share` | `GET` | 分享状态 |
+| `/v1/notebooks/{id}/share/public` | `POST` | 开启或关闭公开链接 |
+| `/v1/notebooks/{id}/share/users` | `POST` | 添加或更新协作者 |
+| `/v1/notebooks/{id}/share/users/{email}` | `DELETE` | 移除协作者 |
+| `/v1/notebooks/{id}/share/view-level` | `POST` | 设置查看级别 |
+
+<Callout type="info" title="研究路由使用 poll_id">
+  研究启动接口返回的 `poll_id` 才是状态、取消和导入路由中的 `{run_id}`：快速模式使用 `task_id`，深度模式使用 `report_id`。直接使用深度模式的 `task_id` 轮询会得到 `not_found`。
+</Callout>
+
+## 调用示例
+
+```bash
+TOKEN=$NOTEBOOKLM_SERVER_TOKEN
+BASE=http://127.0.0.1:8000
+
+# 列出笔记本
+curl -H "Authorization: Bearer $TOKEN" $BASE/v1/notebooks
+
+# 创建笔记本
+curl -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' \
+     -d '{"title":"我的笔记本"}' \
+     $BASE/v1/notebooks
+
+# 添加 URL 来源
+curl -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' \
+     -d '{"url":"https://example.com"}' \
+     $BASE/v1/notebooks/<id>/sources/url
+
+# 阻塞式提问
+curl -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' \
+     -d '{"question":"总结一下"}' \
+     $BASE/v1/notebooks/<id>/chat
+
+# 查看分享状态
+curl -H "Authorization: Bearer $TOKEN" \
+     $BASE/v1/notebooks/<id>/share
+```
+
+### 生成与下载
+
+```bash
+# 创建生成任务：立即返回 202 与 task_id
+# 省略 source_ids 表示使用全部来源
+curl -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' \
+     -d '{"type":"quiz"}' \
+     $BASE/v1/notebooks/<id>/artifacts
+
+# 轮询任务
+curl -H "Authorization: Bearer $TOKEN" \
+     $BASE/v1/notebooks/<id>/artifacts/<task_id>
+
+# 下载音频
+curl -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' \
+     -d '{"type":"audio"}' \
+     $BASE/v1/notebooks/<id>/artifacts/download -o out.m4a
+
+# 上传文件（multipart）
+curl -H "Authorization: Bearer $TOKEN" \
+     -F 'file=@./notes.pdf' \
+     $BASE/v1/notebooks/<id>/sources/file
+```
+
+生成请求省略 `source_ids` 时使用全部来源；传入时只使用指定来源。部分类型（如 quiz、flashcards）至少需要一个来源。
+
+## 长任务与状态码
+
+来源摄取和产物生成都是“创建后轮询”：
+
+- 创建调用立即返回，不等待完成。
+- 对应的 `GET` 在资源未就绪时报告 `pending`，就绪后返回 `200`。
+- `404` 表示服务器从未创建该 ID。
+- `409` / `410` 表示产物失败或已被移除。
+
+批量来源路由会先校验本地成员，再一次性发送所有合法 URL，并为每个输入返回有序结果。每项的 `commit_state` 为 `confirmed`、`rejected`、`unknown` 或 `not_sent`；后续处理应依据这些类型化证据，而不是只看 HTTP 状态。
+
+## 错误格式
+
+所有失败统一为：
+
+```json
+{
+  "error": {
+    "category": "validation",
+    "message": "具体错误信息"
+  }
+}
+```
+
+HTTP 状态由 category 推导：
+
+| category | HTTP 状态 |
+|----------|-----------|
+| `not_found` | `404` |
+| `validation` | `400` / `422` |
+| `auth` | `401` / `403` |
+| `rate_limited` | `429` |
+| `notebook_limit` | `409` |
+| 服务器或网络错误 | `502` |
+| 超时 | `504` |
+
+category 由与 CLI 共享的 `_app.errors.classify` 统一分类。
+
+## 与 CLI / MCP 的差异
+
+| 维度 | REST | CLI | MCP |
+|------|------|-----|-----|
+| 调用方式 | HTTP 请求 | 进程命令 | JSON-RPC 工具调用 |
+| 长任务 | 创建后轮询资源 | `--wait` 或 `artifact poll`/`wait` | `task_id` + `*_status` |
+| 对话 | 阻塞式，无流式 | `ask` 阻塞返回 | `chat_ask` / `chat_start` |
+| 多账户 | `X-NotebookLM-Profile` 头 | `--profile` | 每工具 `profile` 参数 |
+| 破坏性确认 | 由 HTTP 调用直接执行 | `-y/--yes` | `confirm=true` 预览后执行 |
+| 稳定性 | 实验性，`/v1` 可变 | 相对稳定 | 实验性预览 |
+
+REST、MCP 和 CLI 共用同一套生成请求构造器与中立领域校验，因此参数语义一致；差异主要在传输、呈现和确认流程。REST 不提供 MCP 的 `tools/list` 工具发现，也不提供 CLI 的交互式提示。
+
+## 适用场景与限制
+
+适合：
+
+- 本机脚本或代理通过 HTTP 调用 NotebookLM，避免为每次操作启动 CLI。
+- 需要把生成、轮询、下载串成 HTTP 工作流的自动化。
+- 在可信反向代理后为内部工具提供单一入口。
+
+限制与注意事项：
+
+- `/v1` 是实验性接口，升级前应固定版本并做回归测试。
+- 不支持公共多租户托管；服务器 bearer token 可访问全部已配置 profile。
+- 单个服务器进程固定一个 worker，多个进程不共享待处理状态或并发限制。
+- 非回环绑定必须显式设置 `NOTEBOOKLM_SERVER_ALLOW_EXTERNAL_BIND=1`，并且只应放在可信反向代理之后。
+- 服务器不会执行浏览器登录，也不提供 `/docs` 交互式文档。
+- 阻塞式聊天没有流式输出；长回答需要客户端自行设置足够的超时。
+
+## 相关页面
+
+<Cards>
+  <Card title="MCP 服务器" href="/docs/guides/mcp" />
+  <Card title="Android 后端" href="/docs/guides/android" />
+  <Card title="安装与认证" href="/docs/getting-started/installation" />
+</Cards>

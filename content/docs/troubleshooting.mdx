@@ -1,0 +1,395 @@
+---
+title: 故障排除
+description: 排查 notebooklm-py 的认证过期、Playwright 安装、代理网络、速率限制、超时、ID 解析、Data Table、MCP/REST 连接与 Android 后端问题。
+---
+
+本页汇总常见错误、已知限制与变通方案。排查时请先确认版本与认证状态，再按错误类别定位。
+
+## 快速诊断清单
+
+按顺序执行以下命令，通常能快速缩小范围：
+
+```bash
+notebooklm --version                  # 确认版本
+notebooklm auth check --test --json   # 本地检查 + 网络令牌获取测试
+notebooklm doctor                     # 环境健康检查
+notebooklm list                       # 最小读取操作
+```
+
+`auth check --test --json` 期望看到 `"status": "ok"`，并且 `"checks.token_fetch": true`。仅运行 `auth check --json` 只能证明凭据文件可解析，不能证明 Google 仍接受该会话。
+
+<Callout type="info" title="先隔离最小问题">
+从最简单的操作开始：能否 `list` → 能否 `create` → 能否 `source add`。如果读取正常而写入失败，问题通常不在认证，而在请求载荷、配额或账号限制。
+</Callout>
+
+## 认证失败或过期
+
+### 第一步：检查认证
+
+```bash
+notebooklm auth check          # 快速本地校验
+notebooklm auth check --test   # 带网络请求的完整校验
+notebooklm auth check --json   # 供 CI/CD 使用的机器可读输出
+```
+
+输出会显示存储文件位置与有效性、存在哪些 Cookie 及其域、是否正在使用 `NOTEBOOKLM_AUTH_JSON` 或 `NOTEBOOKLM_HOME`，以及（配合 `--test`）令牌获取是否成功。
+
+客户端在检测到认证错误时会**自动刷新** CSRF 令牌：从 NotebookLM 首页获取新的 CSRF 令牌与会话 ID，短暂等待以避免限流，然后重试一次失败请求。并发请求共享同一个刷新任务，避免令牌抖动。如果刷新失败，原始错误会携带刷新失败作为原因抛出。
+
+因此多数“CSRF 令牌过期”会自动恢复。若仍失败，手动刷新：
+
+```python
+await client.refresh_auth()
+```
+
+或重新登录：
+
+```bash
+notebooklm login
+```
+
+### 刷新 Cookie 与长时间无人值守
+
+Google 会按自己的节奏轮换 `__Secure-1PSIDTS`（`__Secure-1PSID` 的新鲜度搭档）。磁盘上的 `Expires` 字段**不能**可靠预测服务端有效性。库按从轻到重的顺序分层处理：
+
+1. **每次调用时的轮换探测**（默认开启）：每次 `fetch_tokens` 都会尽力向 `accounts.google.com/RotateCookies` 发送 POST。可用 `NOTEBOOKLM_DISABLE_KEEPALIVE_POKE=1` 关闭。
+2. **周期性后台探测**：为长时间保持打开的客户端传入 `keepalive=<seconds>`。
+3. **第三层无头重新认证**：Python 显式启用 `NotebookLMClient.from_storage(allow_headless=True)` 或 `await client.refresh_auth(allow_headless=True)`；命令行启用 `notebooklm auth refresh --allow-headless`；或设置 `NOTEBOOKLM_HEADLESS_REAUTH=1` 自动启用。它会驱动持久化浏览器 profile，或连接 `NOTEBOOKLM_HEADLESS_REAUTH_CDP_URL` 指定的本机 Chrome DevTools 端点。**CDP 连接等价于账户凭据**，只应使用 `127.0.0.1` / `localhost`，绝不要连接远程浏览器。
+4. **第四层 master token 重签**：当 profile 的 `storage_state.json` 旁存在 `master_token.json` 时（`[headless]` extra，`notebooklm login --master-token`），完全过期的会话会在冷启动或会话中途、前三层耗尽后，用持久 master token 重新签发 Cookie。若存储不存在，`notebooklm auth refresh` 会从同级令牌签发并被动校验。
+5. **外部恢复脚本**：认证完全过期时运行 `NOTEBOOKLM_REFRESH_CMD`，然后重试一次。
+6. **手动重新登录**：`notebooklm login`。旧的 `notebooklm login --master-token-refresh` 仍可用于无条件重签。
+7. **外部调度器**：由 cron / launchd / systemd / Task Scheduler / k8s CronJob 驱动 `notebooklm auth refresh`，适合没有 Python 进程常驻的空闲 profile。推荐间隔 **15–20 分钟**。
+
+```bash
+notebooklm auth refresh --quiet                        # 一次性保活，适合调度器
+notebooklm --profile work auth refresh                  # 指定 profile
+notebooklm --profile work auth refresh --allow-headless # 允许无头浏览器恢复
+notebooklm --profile work auth refresh --browser-cookies chrome
+```
+
+`auth refresh` **要求文件型认证**，会拒绝 `NOTEBOOKLM_AUTH_JSON`，因为内联 JSON 没有可写后端。根级 `--storage PATH` 是显式的文件型覆盖，优先于该环境变量。
+
+### 导入 Cookie
+
+当默认登录流程不可用，或需要从已登录浏览器迁移会话时，可以导入 JSON 格式的 Cookie：
+
+```bash
+notebooklm auth import-cookies cookies.json
+notebooklm -p work auth import-cookies playwright-storage-state.json
+cat cookies.json | notebooklm auth import-cookies -
+```
+
+导入前如需查看浏览器中可见的 Google 账号：
+
+```bash
+notebooklm auth inspect --browser chrome
+notebooklm auth inspect --browser 'chrome::Profile 1' --json
+```
+
+多账号浏览器中，务必用 `--account` / `--all-accounts` 明确目标，避免把 A 账号的 Cookie 写进 B 账号的 profile。
+
+### 常见认证错误
+
+| 错误信息 | 含义与处理 |
+| --- | --- |
+| `Unauthorized` 或跳转到登录页 | 会话已失效。运行 `notebooklm login`。 |
+| `Failed to extract CSRF token (SNlM0e)` | 无法从页面响应提取 CSRF 令牌。先尝试 `notebooklm login`；若持续出现，可能是页面结构变化，请携带错误中的 `Preview:` 片段提交 Issue。 |
+| `CSRF token not found in HTML` | 阅读错误中的最终 URL。若最终 URL 不是 `accounts.google.com`，登录未必过期，请求可能落到了其他页面。 |
+| `Authentication expired` | 页面被重定向到 Google 登录流程。错误通常附带最终 URL；若没有 URL，可能来自旧版本代码路径，不可轻信。 |
+| `Google's CookieMismatch page was reached during this request` | Cookie **作用域**问题，不一定是会话过期。常见于 `storage_state.json` 中所有 Cookie 的 `domain` 被压平成同一主机。重新执行 `notebooklm login`，保留每个 Cookie 的原始域。 |
+| `NotebookLM redirected this request to its region / anti-abuse access gate` | 请求被重定向到 `notebooklm.google/?location=unsupported` 或 `notebook.google/` 的区域/反滥用风控页。换住宅网络、保持时区/语言与 IP 国家一致、避免共享或数据中心 VPN 出口。 |
+| `Login not detected within 5 minutes` | 内置 Chromium 打开的是全新未登录浏览器。若系统 Chrome 已登录，改用 `notebooklm login --browser chrome`；企业 SSO 可用 `--browser msedge`。 |
+| `This browser or app may not be secure` | Google 阻止自动化浏览器内的登录。可附加到自己的 Chrome：`--cdp-url http://127.0.0.1:9222`，或手动捕获单次使用的 `oauth_token`。 |
+| `Missing required cookies: __Secure-1PSIDTS` | 会话缺少新鲜度 Cookie，且次级绑定不完整。见下一节。 |
+| `MasterTokenError: ... re-bootstrap` | Google 拒绝了存储的 master token，或令牌已被撤销。重新执行 `notebooklm login --master-token --account you@example.com`。 |
+| `MissingDependencyError: ... needs gpsoauth` | 未安装 `[headless]` 或 `[android]` extra。为对应后端补装。 |
+
+<Callout type="warn" title="关于 __Secure-1PSIDTS">
+当会话包含 `SID` 和完整的次级绑定（`OSID`，或 `APISID`、`SAPISID` 加 `LSID`）时，即使缺少 `__Secure-1PSIDTS` 也可以在本地通过认证。绑定不完整或相关 Cookie 已过期时，该 Cookie 仍然是必需的。v0.8.7 起，`auth import-cookies`、`auth check` 与 `doctor` 接受上述无 PSIDTS 的会话。
+</Callout>
+
+## Linux 上 Playwright 安装失败
+
+缺少系统依赖时：
+
+```bash
+playwright install-deps chromium
+```
+
+若 `playwright install chromium` 报 `TypeError: onExit is not a function`，这是某些较新 Playwright 构建在 Linux 上的环境相关安装失败。交互式 `notebooklm login` 和显式启用的第三层浏览器恢复需要可用的浏览器安装，可在干净的虚拟环境中安装一个已知可用的 Playwright 版本：
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -U pip
+pip install "playwright==1.57.0"
+python -m playwright install chromium
+pip install -e ".[all]"
+```
+
+顺序很重要：
+
+- 用 `python -m playwright ...`，确保调用的是当前虚拟环境中的 Playwright 模块。
+- 先安装浏览器，再执行 `pip install -e ".[all]"`，避免误用系统中较旧、损坏的全局 `playwright`。
+- 激活后可用 `which playwright` 确认路径。
+- 这里刻意使用 `pip` 而非 `uv sync --frozen`：该变通方案需要把项目锁定的 `playwright` 版本覆盖为特定旧版本，`uv` 的锁定流程会拒绝这样做。
+
+无显示环境（无头服务器）无法进行浏览器登录：请在有图形界面的机器上完成认证，再复制 `storage_state.json` 到服务器，或使用 master token。
+
+## 代理与网络
+
+先验证基础连通性：
+
+```python
+import httpx
+
+async with httpx.AsyncClient() as client:
+    r = await client.get("https://notebook.google.com")
+    print(r.status_code)  # 期望 200 或 302
+```
+
+若请求被区域/反滥用网关拦截（见上表），可尝试启用浏览器 TLS 指纹模拟：
+
+```bash
+export NOTEBOOKLM_TRANSPORT=curl_cffi
+```
+
+该选项需要安装 `curl_cffi` 包。它使用与异步请求相同的 `NOTEBOOKLM_IMPERSONATE` 设置，不会在缺少可选依赖时静默回退到 HTTPX。注意，这只能改善“非浏览器指纹”触发的问题，不能绕过 Google 的账号级风控或限流。
+
+企业代理环境请确保 `HTTPS_PROXY` 等变量对 Python 进程可见，并为 `notebook.google.com`、`accounts.google.com`、`notebooklm.google.com` 以及媒体下载主机放行。不要在 `NOTEBOOKLM_REFRESH_CMD` 继承的环境中放置无关密钥：子进程启动前只会清除文档列出的 NotebookLM 密钥变量。
+
+## 速率限制（429）与退避
+
+Google 对 `batchexecute` 端点执行严格限流。常见表现：
+
+- Python 抛出 `RateLimitError`
+- CLI `--json` 输出 `code: "RATE_LIMITED"`
+- `RPCError`，RPC ID 为 `R7cb6c`
+- `UserDisplayableError`，代码 `[3]`
+
+CLI 可使用 `--retry` 自动指数退避：
+
+```bash
+notebooklm generate audio --retry 3
+notebooklm generate video --retry 5
+```
+
+<Callout type="info" title="注意例外">
+`generate mind-map` 是同步操作，不接受 `--retry`；其他 `generate` 子命令支持该选项。
+</Callout>
+
+Python 中可手动控制节奏，或使用共享的生成重试策略：
+
+```python
+import asyncio
+from notebooklm.artifacts import with_rate_limit_retry
+
+for url in urls:
+    await client.sources.add_url(nb_id, url)
+    await asyncio.sleep(2)  # 在密集操作之间留出间隔
+
+status = await with_rate_limit_retry(
+    lambda: client.artifacts.generate_audio(nb_id),
+    max_retries=3,
+)
+```
+
+非产物类 RPC 可按下列方式重试，每次传入新的可调用对象：
+
+```python
+async def retry_rpc_call(make_call, max_retries=3):
+    for attempt in range(max_retries + 1):
+        try:
+            return await make_call()
+        except RPCError:
+            if attempt >= max_retries:
+                raise
+            await asyncio.sleep(2 ** attempt)
+
+
+notebook = await retry_rpc_call(lambda: client.notebooks.create("Research Notes"))
+```
+
+服务端返回可解析的 `Retry-After` 时，客户端会将其限制在 `MAX_RETRY_AFTER_SECONDS = 300s` 以内。MCP 错误会在结构化结果和工具错误消息中保留 `retry_after_seconds`。批量导入大量来源时，应主动分批并加入延迟，而不是依赖失败后的重试。
+
+配额与限流是两件事：限流是短时间频率过高，配额是账号层级的每日/每月上限。用 `notebooklm usage` 查看实时计算用量与重置时间，用 `notebooklm usage --json` 获取完整快照（含分类）。账户层级与配额详见[配置](/docs/configuration)与上游 `docs/quota-limits.md`。
+
+## 超时
+
+生成任务的默认等待预算：
+
+| 任务 | 默认超时 |
+| --- | --- |
+| 音频 | 1200 秒 |
+| 标准视频 | 1800 秒 |
+| 电影感视频 | 3600 秒 |
+| 通用 `artifact wait` | 300 秒 |
+
+若任务长时间停留在 pending 或 in progress：
+
+- 用 `--timeout` 或 Python 的 `wait_for_completion(..., timeout=...)` 增大预算。
+- `artifact wait` 是通用命令，默认 300 秒；手动等待媒体任务时应传入匹配的媒体超时。
+- 区分 `ArtifactPendingTimeoutError`（任务仍在排队）与 `ArtifactInProgressTimeoutError`（任务已开始但未完成），分别决定重试策略。
+- 记录 `exc.status_history` 与 `exc.status_transitions`，用于判断上游队列状态。
+- 媒体产物即使行状态已完成，也可能尚未填充媒体 URL；SDK 会继续轮询。
+
+对于 `generate <kind> --wait`，若账号的媒体队列较慢，请显式传入更大的 `--timeout`。
+
+## Notebook not found 与 ID 混用
+
+NotebookLM 的资源 ID 区分层级：**笔记本 ID**、**来源 ID**、**笔记 ID**、**产物 ID** 是不同对象。把来源 ID 当笔记本 ID 传给 `-n`，或把标题当 ID 使用，都会得到 `NOT_FOUND`。
+
+排查步骤：
+
+```bash
+notebooklm list --json                 # 确认笔记本 ID 与标题
+notebooklm use <notebook_id>           # 设置当前上下文
+notebooklm source list --json          # 确认来源 ID 属于该笔记本
+notebooklm metadata --json             # 导出笔记本元数据与来源
+```
+
+CLI 与 MCP 的解析器行为：
+
+- CLI 的 `-n` 等参数接受**完整 UUID**或**唯一的 ID 前缀**；MCP 还接受名称/标题。
+- 完整 UUID 在调用后端前会被转为小写；Google 的 ID 始终是小写且区分大小写。v0.8.6 修复了大写完整 UUID 被误报 `NOT_FOUND` 的问题。
+- MCP 的名称解析分两级：第一级是 Unicode 规范无大小写匹配；仅当第一级无结果时才运行忽略重音的二级匹配，且存在多个候选时会报歧义错误，而不是随意选择。
+- MCP 中修改数据的工具（重命名、保存、添加、生成、研究、聊天设置、分享、已确认删除）只使用第一级匹配；只读工具和确认预览保留两级。
+- REST 服务器按路径中给定的 ID 原样使用，不会替你做小写归一或名称解析。
+
+如果刚在网页版创建了笔记本但 CLI 看不到，先 `notebooklm list` 刷新，并确认当前 profile 与网页登录的是同一个 Google 账号：
+
+```bash
+notebooklm profile list
+notebooklm profile switch work
+```
+
+## Data Table invalid argument
+
+NotebookLM Studio **已不再支持创建新的 Data Table**。SDK 与 CLI 在请求创建时会给出警告；后端仍返回的既有表格可以列出并下载。
+
+需要表格数据时，改用对话让 Gemini 从来源提取 CSV 文本：
+
+```bash
+notebooklm ask -n "$NOTEBOOK_ID" -s "$SOURCE_ID" --json \
+  "Return only CSV with columns date, description, and certificate_number."
+```
+
+`answer` 字段包含生成的文本。保存为 CSV 前，请移除代码围栏与引用标记，并逐行对照来源核验。`notebooklm download data-table` 只对已完成的 Studio 产物可用。
+
+## MCP / REST 连接问题
+
+### REST 服务器
+
+- 绑定到非回环地址时，若未设置 `NOTEBOOKLM_SERVER_TOKEN`，服务器会拒绝启动。
+- 每个 `/v1` 请求都需要携带 bearer token，否则返回 401。
+- 探活可使用 `GET /healthz`。
+
+### MCP：升级后出现 `Unknown tool`
+
+MCP 宿主在首次连接时获取工具列表（`tools/list`）并**按连接器缓存**。升级服务器后，如果某个工具被重命名或合并，宿主仍会展示旧清单，调用已被移除的工具便得到 `Unknown tool: '<name>'`。这是宿主的缓存行为，不是服务器缺陷。
+
+解决方法：在宿主的连接器设置中**删除并重新添加连接器**。仅重连、重新认证或开关一次通常不够，部分宿主（尤其是 ChatGPT）会保留缓存的工具列表。新增的**可选参数**可以通过旧 schema 继续工作，只有被移除或重命名的**工具**才会出现这种“幽灵工具”。
+
+### MCP：连接时 `CONNECT_TIMEOUT`
+
+旧版本服务器会在回答 MCP `initialize` 握手之前先打开 `NotebookLMClient`（Cookie 轮换、CSRF 获取以及失败后的冷恢复阶梯）。这段认证工作可能超过宿主给握手的 30 秒预算，于是宿主看到 `CONNECT_TIMEOUT`。
+
+新版本已改为**惰性、后台打开**客户端：握手立即返回，首次工具调用才等待认证往返。认证问题会作为普通工具错误（`AUTH: ...`）返回并指明真实原因，下一次调用会重试打开，因此重新执行 `notebooklm login` 即可恢复正在运行的服务器，无需重启。
+
+若仍看到 `CONNECT_TIMEOUT`，说明服务器版本较旧。请升级，并查看宿主的 MCP 日志（服务器输出到 stderr）中的真实错误。
+
+## Android 后端问题
+
+Android 传输是可选后端，使用前先安装运行时：
+
+```bash
+pip install "notebooklm-py[android,browser]"
+notebooklm login --master-token --account you@example.com
+notebooklm --backend android list --json
+```
+
+注意：
+
+- `--backend android` 必须出现在子命令**之前**。
+- 若提示缺少 `grpcio`、`protobuf` 或 `gpsoauth` 模块，请在 `notebooklm` 可执行文件所在的同一环境中安装 `[android]` extra。
+- Android 使用当前 profile 的 `master_token.json` 换取移动 bearer token；仅完成普通浏览器 Cookie 登录不够。
+- 默认的 v0.x 兼容策略会让 `NotebookLMClient.from_storage(backend="android")` 在构建客户端时先发送一次首页 GET。Web Cookie 过期/缺失、网络故障或首页令牌失败仍会在该构建步骤暴露。该引导不会运行 PSIDTS 恢复，也不会持久化首页 Cookie 观察结果。
+- 已废弃的根级 `client.rpc_call(...)` 会进入惰性的 Web sidecar，并使用 Web Cookie，而不是 Android master token。仅有 master token 的 profile 可以使用类型化 Android 操作与原始 unary 操作，但不能使用 `rpc_call`；应迁移该调用，而不是为兼容路径额外添加 Web Cookie。
+
+协议与凭据诊断详见[Android 后端](/docs/guides/android)。
+
+## 日志与诊断信息收集
+
+结构化日志可帮助你定位问题：
+
+| 变量 | 默认值 | 作用 |
+| --- | --- | --- |
+| `NOTEBOOKLM_LOG_LEVEL` | `WARNING` | 设为 `DEBUG`、`INFO`、`WARNING` 或 `ERROR` |
+| `NOTEBOOKLM_DEBUG_RPC` | 未设置 | 旧变量，设为 `1` 启用 `DEBUG` 级别 |
+| `NOTEBOOKLM_DEBUG` | 未设置 | 设为 `1` 在 `RPCError.raw_response` 上保留完整原始响应（默认截断为 80 字符加 `...`） |
+
+```bash
+NOTEBOOKLM_LOG_LEVEL=INFO notebooklm source add https://example.com
+NOTEBOOKLM_LOG_LEVEL=DEBUG notebooklm list
+```
+
+在 Python 中，请在导入 `notebooklm` **之前**设置：
+
+```python
+import os
+
+os.environ["NOTEBOOKLM_LOG_LEVEL"] = "DEBUG"
+
+from notebooklm import NotebookLMClient
+```
+
+提交 Issue 时请提供：
+
+1. 失败的命令或最小可复现代码。
+2. 完整错误信息（含最终 URL、`Preview:` 或 RPC ID）。
+3. `python --version`。
+4. `notebooklm --version`。
+5. 操作系统与安装方式（`uv tool` / `pipx` / venv / 容器）。
+6. `notebooklm doctor --json` 与 `notebooklm auth check --test --json` 的输出。
+
+<Callout type="warn" title="提交前先脱敏">
+`doctor` / `auth check` 的 JSON 输出可能包含路径与 Cookie 名称，但不应包含 Cookie 值。分享日志前仍请检查并移除账号邮箱、代理地址、内网主机名与任何令牌。不要粘贴 `storage_state.json`、`master_token.json` 或原始 HAR 文件。
+</Callout>
+
+## CLI 错误信封字段
+
+支持 `--json` 的命令在失败时仍退出非零状态，并向 stdout 输出统一错误信封：
+
+```json
+{
+  "error": true,
+  "code": "RATE_LIMITED",
+  "message": "Error: Rate limited. Retry after 30s.",
+  "retry_after": 30
+}
+```
+
+- `error`：固定为 `true`，表示失败。
+- `code`：机器可读的分类，应优先根据它分支，而不是匹配 `message`。
+- `message`：人类可读描述，可能随版本变化。
+- `retry_after`：限流时可选的建议等待秒数。
+- 额外字段与命令、错误相关；`NOT_FOUND` 可能包含 `id` 与资源特定的 ID 字段。
+
+常见 `code`：`AUTH_ERROR`、`CONFIG_ERROR`、`NETWORK_ERROR`、`NOT_FOUND`、`RATE_LIMITED`、`VALIDATION_ERROR`、`NOTEBOOK_LIMIT`、`ARTIFACT_TIMEOUT`、`NOTEBOOKLM_ERROR`、`UNEXPECTED_ERROR`、`UNCONFIRMED_WRITE`、`CANCELLED`。
+
+退出码约定：
+
+| 退出码 | 含义 |
+| --- | --- |
+| `0` | 成功 |
+| `1` | 已知的输入、认证、网络、限流、配置或未找到错误 |
+| `2` | 未预期的内部错误，或 Click 的参数解析错误 |
+| `130` | 用户中断（Ctrl-C / SIGINT） |
+
+`UNCONFIRMED_WRITE` 的优先级高于异常类型映射。它表示写入**可能已经提交**，重试前应先核对状态，避免产生重复资源。
+
+## 获取帮助
+
+1. 先对照本页与[配置](/docs/configuration)检查。
+2. 搜索上游 [existing issues](https://github.com/teng-lin/notebooklm-py/issues)。
+3. 新建 Issue，并附上上文列出的诊断材料。

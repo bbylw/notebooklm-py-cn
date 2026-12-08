@@ -1,0 +1,168 @@
+---
+title: 安全
+description: notebooklm-py 的凭据文件、权限、master token 风险、无头与共享环境边界，以及泄露后的应急处置。
+---
+
+`notebooklm-py` 把 Google 会话凭据保存在本地。`storage_state.json` 包含可直接使用的 Cookie，`master_token.json` 可以签发新会话。**两者都等价于账户凭据**，必须按密钥级别保护：不要提交到版本控制，不要写入日志、错误报告或共享产物存储，也不要暴露给不受信任的进程环境。
+
+<Callout type="error" title="核心原则">
+拿到凭据文件的人，就等同于拿到了该 Google 账号在 NotebookLM 中的访问能力。无人值守场景应使用**专用账号**，并把凭据限制在运行 NotebookLM 的服务账号可读的目录内。
+</Callout>
+
+Android 后端需要当前 profile 的 `master_token.json`，并据此换取短期 Google bearer token。它的类型化命名空间调用不需要 `storage_state.json`，但同一账号同时使用 Web 时，profile 中可能同时存在两个文件，都需要按本文保护。Android 与 Web 都是建立在未公开 Google 服务之上的非官方集成，**选择后端不会改变安全或可用性保证**。
+
+## 凭据文件与敏感级别
+
+默认位置为 `~/.notebooklm/profiles/<profile>/`，可通过 `NOTEBOOKLM_HOME` 与 `NOTEBOOKLM_PROFILE` 调整。旧布局把文件直接放在 `~/.notebooklm/` 根目录（代表 `default` profile）。
+
+| 文件 | 内容 | 敏感级别 | POSIX 权限 |
+| --- | --- | --- | --- |
+| `storage_state.json` | Google Web 会话 Cookie | 账户等价，可直接访问 | `0600` |
+| `master_token.json` | Google master token（Android / 无头） | **账户等价，可签发新会话** | `0600` |
+| `browser_profile/` | Playwright Chromium profile | 含登录态，账户等价 | `0700` |
+| `context.json` | 当前 profile 上下文 / 元数据 | 中，含笔记本与对话标识 | `0600` |
+| `oauth/<slug>.json` | MCP 自托管 OAuth 客户端与长期 refresh token | **账户等价** | `0600` |
+| `config.json` | 全局 CLI 配置（语言、当前 profile 等） | 低 | 默认 |
+
+`browser_profile/` 中的持久化浏览器配置可能保留已登录会话。即使没有 `storage_state.json`，能读取该目录的人也可能复用登录态，因此同样不能共享。
+
+在 POSIX 系统上，profile 目录与文件以受限权限创建（目录 `0700`，文件 `0600`）。Windows 不模拟 POSIX 模式位，而是继承文件系统 ACL；请通过 ACL 限制访问，而不是依赖 `chmod`。
+
+## 文件权限与所有权
+
+最小权限建议：
+
+1. profile 目录只允许运行 NotebookLM 的服务账号读写。
+2. 不要把凭据放在 Web 根目录、共享盘、同步盘或备份工具会自动收集的位置。
+3. 在 `.gitignore` 中排除整个凭据目录：
+
+```text
+.notebooklm/
+```
+
+4. 容器与 CI 中使用临时文件系统或密钥挂载，任务结束后销毁，不要打进镜像层。
+5. 若使用自定义写入器，必须保留文档规定的锁文件、权限与精确路径行为；不要自行实现第二套凭据写入逻辑。
+
+## Master token 的风险
+
+`master_token.json` **不是** `storage_state.json` 的弱化版本，而是权限更高的持久凭据：
+
+- Android 后端用它按需签发短期 bearer token。
+- 无头 Web 恢复可以用它重新签发完整 Cookie。
+- 泄露后攻击者可以持续签发新会话，直到该设备/会话被撤销。
+
+因此：
+
+- 为无人值守用途准备**专用 Google 账号**，不要在个人主账号上长期保存 master token。
+- 不要把 master token 放进调度器参数、命令行历史、CI 日志或共享产物存储。
+- **修改密码不能可靠地撤销已泄露的 master token**。必须在 Google 账号安全设置中移除其关联的设备/会话。
+- 怀疑文件暴露时，立即轮换或撤销，而不是只删除本地文件。
+
+<Callout type="warn" title="不要用复制文件的方式“共享”会话">
+把同一个 `storage_state.json` 复制到多台机器会让多个进程同时使用同一 Cookie 会话，容易触发轮换竞争与会话失效。需要多账户时使用 profile 隔离；需要多机部署时，优先各自完成认证或使用独立的 master token。
+</Callout>
+
+## 无头服务器
+
+无头环境无法完成交互式浏览器登录。推荐按以下顺序选择：
+
+1. **master token（首选）**：在有图形界面的机器上执行 `notebooklm login --master-token --account you@example.com`，把生成的 `master_token.json` 与 profile 一起安全地送到服务器。会话过期时可自动重签。
+2. **文件型 storage**：在可信机器上完成 `notebooklm login`，只把 `storage_state.json` 复制到服务器。它会在数天到数周内过期，需要外部调度器保活。
+3. **内联认证**：CI 中通过 `NOTEBOOKLM_AUTH_JSON` 注入完整 JSON，让凭据只存在于进程内存，不落盘。注意 `auth refresh` 会拒绝内联 JSON，因为它没有可写后端。
+
+相关环境变量的安全边界：
+
+- `NOTEBOOKLM_REFRESH_CMD` 在认证完全过期时运行。子进程启动前只会清除文档列出的 NotebookLM 密钥变量；**不要**把无关密钥放进它继承的环境。
+- `NOTEBOOKLM_HEADLESS_REAUTH=1` 会启用浏览器恢复。若使用 `NOTEBOOKLM_HEADLESS_REAUTH_CDP_URL`，CDP 连接等价于账户凭据，只应使用 `127.0.0.1` / `localhost`，绝不要指向远程浏览器。
+- `NOTEBOOKLM_DISABLE_KEEPALIVE_POKE=1` 只应在网络策略要求时使用。它关闭主动轮换，不代表不再需要新鲜 Cookie。
+
+无头恢复会驱动持久化浏览器 profile。该目录的权限与凭据文件同级，不能放在共享位置。
+
+## 多账户隔离
+
+每个 profile 拥有独立的 `storage_state.json`、`master_token.json`、`context.json` 与 `browser_profile/`：
+
+```text
+~/.notebooklm/profiles/
+├── default/
+├── work/
+└── personal/
+```
+
+```bash
+notebooklm profile list
+notebooklm profile switch work
+notebooklm --profile work list
+```
+
+隔离要点：
+
+- 不同 profile 应绑定不同 Google 账号；不要把账号 A 的 Cookie 导入账号 B 的 profile。
+- 不要复制 `storage_state.json` 来“快速创建”新 profile。若两个 profile 共享同一个会话 Cookie（`__Secure-1PSID` 或 `SID`），Web 多 profile 服务会拒绝冲突 profile，并以 `session_conflict` 报告诊断信息，同时保持其他 profile 继续服务。
+- 同一 master token 的多个副本签发出的会话在实践中相互独立，但仍应避免两个消费者同时主动使用同一个 Cookie 会话。
+- MCP / REST 多 profile 模式通过请求头 `X-NotebookLM-Profile` 或工具参数 `profile` 路由。每个 profile 按显式路径打开自己的凭据文件。
+
+## 共享机器与 CI
+
+共享机器上的威胁模型不是“别人能否看到你的屏幕”，而是“别人能否读取你的文件或注入你的进程环境”。
+
+- 为服务创建独立系统用户，profile 目录归属该用户，权限 `0700`。
+- 不要在共享 `/tmp`、共享 home、构建缓存或制品库中保留凭据。
+- CI 使用平台密钥管理注入 `NOTEBOOKLM_AUTH_JSON`，不要 `echo` 到日志，也不要作为命令行参数传入（会出现在进程列表与 shell 历史中）。
+- 尽量让凭据生命周期与任务生命周期一致；任务结束即销毁。
+- 不要把 `master_token.json` 或 MCP OAuth 状态文件放进 CI 日志、测试快照或失败时上传的 artifact。
+- 自托管 MCP / REST 是**实验性、单租户**适配器，不是多租户产品，也不在语义化版本的稳定性保证范围内。能访问该进程的人就等同于能使用背后的 Google 账号。
+
+## 日志脱敏
+
+库在表示层做了脱敏：`CookieJar` 与 `MasterToken` 的 `repr` 会隐藏秘密值；认证诊断记录的是有界类型、计数、路径与状态，而不是 Cookie/令牌值。但这不意味着可以随意收集日志：
+
+- `NOTEBOOKLM_LOG_LEVEL=DEBUG` 会输出 RPC 名称与耗时，通常不含 Cookie 值，但仍可能包含笔记本标题、来源 URL 等业务信息。
+- `NOTEBOOKLM_DEBUG=1` 会让 `RPCError.raw_response` 保留**完整原始响应体**，其中可能包含敏感内容。只应在受控排障时短期启用。
+- `doctor` / `auth check --json` 可能包含本地路径与 Cookie 名称；分享前检查账号邮箱、代理地址与内网主机名。
+- 永远不要粘贴 `storage_state.json`、`master_token.json`、OAuth 状态文件或原始 `.har`。HAR 会包含 Cookie、`at=` CSRF 令牌与页面 HTML，而页面 HTML 又内嵌 API key、CSRF 令牌与账号邮箱。
+- 需要分享 RPC 载荷时，只分享经过官方脚本脱敏后的输出；脱敏脚本只读取 `f.req` 与响应体，不读取请求头或 Cookie。
+
+## 凭据泄露应急
+
+一旦怀疑凭据文件、master token、OAuth refresh token 或浏览器 profile 泄露，按以下顺序处理：
+
+1. **撤销访问**：在 [Google 安全设置](https://myaccount.google.com/permissions) 中撤销相关访问；若泄露的是 master token，在 [Google 账号设备活动](https://myaccount.google.com/device-activity) 中移除其关联的设备/会话。
+2. **轮换凭据**：删除 `~/.notebooklm/` 下的相关 profile，以及 MCP OAuth 状态文件（`<home>/oauth/*.json` 或 `NOTEBOOKLM_MCP_OAUTH_STATE_PATH`）。
+3. **重启进程**：重启任何曾打开这些文件的 `notebooklm-mcp` / `notebooklm-server` 进程，避免内存中的旧凭据继续生效。
+4. **重新认证**：执行 `notebooklm login`；如旧会话仍被复用，使用 `notebooklm login --fresh`。
+5. **审计与复盘**：检查该账号近期的 NotebookLM 活动、分享链接与协作者变更；确认没有创建未知的公开链接。
+6. **收紧边界**：确认文件权限、CI 密钥注入方式与日志采集范围，避免同类泄露再次发生。
+
+<Callout type="warn" title="修改密码不等于撤销">
+修改 Google 密码或删除本地凭据文件，**不能**撤销攻击者已复制的 master token。必须显式移除对应设备/会话，并让所有持有旧文件的进程停止使用。
+</Callout>
+
+## 第三方 API 风险
+
+本库本身不会把凭据发送给任何第三方，也不会存储 Google 账号密码（CLI 登录基于浏览器；MCP OAuth 使用运维单独设置的 `NOTEBOOKLM_MCP_OAUTH_PASSWORD`）。但以下边界需要你自行评估：
+
+- **MCP OAuth refresh token** 是长期凭据。轮换 `NOTEBOOKLM_MCP_OAUTH_PASSWORD` **不会**撤销已签发的 refresh token；真正的撤销是删除状态文件并重启。
+- **签名文件 URL**：MCP 的 `/files/dl` 与 `/files/ul` 只使用 HMAC URL 认证，不携带 bearer/OAuth。泄露的 URL 是限时能力：普通上传链接 15 分钟，组件上传池 60 分钟，下载链接 30 分钟；进程重启后签名密钥失效，所有链接立即作废。
+- **stdio 文件上传**：`source_add(path=...)` 读取的是**服务器主机**路径。默认关闭，只有设置 `NOTEBOOKLM_MCP_ALLOWED_ROOTS` 为明确的上传目录后才可用；`$HOME`、NotebookLM home 与文件系统根目录会被拒绝。已知凭据文件名（`storage_state.json`、`master_token.json`）与 Playwright profile 目录即使位于允许根目录内也会被拒绝。接受的路径不跟随符号链接或 junction，会先复制到私有临时目录，调用完成、失败或取消后删除。
+- **远程 HTTP 文件上传**不会打开服务器主机路径，而是返回签名上传 URL；`bytes_base64` 只接受通道内已提供的字节。
+- **REST `/v1`** 每个请求都需要 bearer token；`GET /healthz` 是无令牌的存活探针，不代表就绪。绑定非回环地址时必须配置令牌；若要关闭回环检查，还需显式启用外部绑定开关。
+- **CDP** 连接等价于账户凭据；只允许本机回环地址。
+- **`curl_cffi` 传输**会使用浏览器 TLS 指纹，但不会改变 Google 的账号级风控，也不会增加凭据保护。
+- **第三方托管**：若把 MCP / REST 部署在公网或第三方平台，请自行负责 TLS、访问控制、日志与网络隔离。上游只把该场景视为实验性单租户部署。
+
+## 操作者检查清单
+
+1. 将 profile 目录限制为运行 NotebookLM 的服务账号可访问。
+2. 不要在 `NOTEBOOKLM_REFRESH_CMD` 继承的环境中放置无关密钥。
+3. 保持 CDP 端点仅限回环且可信。
+4. 仅在网络策略要求时关闭 `NOTEBOOKLM_DISABLE_KEEPALIVE_POKE`。
+5. master token 文件可能暴露时，立即轮换或撤销。
+6. 保留规范的锁文件与原子写入器；自定义写入器必须维持文档规定的锁定、权限与精确路径行为。
+7. 除非把 `NOTEBOOKLM_MCP_ALLOWED_ROOTS` 设为明确的上传目录，否则保持 MCP stdio 主机路径文件添加关闭；不要设为 `$HOME` 或 `~/.notebooklm`。
+
+## 报告安全问题
+
+发现安全漏洞时，请**不要**开公开的 GitHub Issue。按上游 `SECURITY.md` 的说明，直接通过 `pyproject.toml` 中的联系方式邮件告知维护者，并提供详细描述与复现步骤，在修复发布前留出合理的披露等待期。
+
+只有最新的次版本会获得安全修复；请升级到最新的 `0.8.x`。详见[更新日志](/docs/changelog)。

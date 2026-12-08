@@ -1,0 +1,400 @@
+---
+title: 内容生成
+description: 生成音频、视频、幻灯片、测验、闪卡、信息图、报告与思维导图，并正确使用轮询、超时与重试。
+---
+
+NotebookLM Studio 可以把来源转换成多种生成物（artifact）。CLI 的 `generate` 命令负责发起生成，`artifact` 子命令负责在生成后检查、等待、重试与导出，`download` 负责把结果取回本地。
+
+本页按类型说明参数与约束。下载与格式见[下载与导出](/docs/guides/downloads)，完整命令表见 [CLI 生成参考](/docs/cli/generation)，Python 侧的方法与枚举见 [Python API：artifacts](/docs/python-api/artifacts)。
+
+## 统一轮询选项
+
+除同步的 `mind-map` 外，所有 `generate <type>` 都接受同一组轮询参数：
+
+| 选项 | 说明 |
+| --- | --- |
+| `-n, --notebook ID` | 目标笔记本；也解析 `NOTEBOOKLM_NOTEBOOK` 与当前上下文 |
+| `-s, --source ID` | 仅使用指定来源，可重复；省略表示全部来源 |
+| `--json` | 机器可读输出，返回 `task_id` 与 `status` |
+| `--wait / --no-wait` | 是否阻塞到完成；默认 `--no-wait`，立即返回 `task_id` |
+| `--timeout SECONDS` | `--wait` 的总预算；无 `--wait` 时无效 |
+| `--interval SECONDS` | 轮询间隔，默认 2；无 `--wait` 时无效 |
+| `--retry N` | 遇到限流时按指数退避自动重试 N 次 |
+| `--prompt-file PATH` | 从文件读取描述或查询，`-` 表示 stdin；与位置参数互斥 |
+
+`--timeout` 的默认值随类型变化：
+
+- `audio`：1200 秒。
+- `video`：1800 秒；`--format cinematic` 为 3600 秒。
+- `quiz`、`flashcards`、`slide-deck`、`infographic`、`data-table`、`report`、`revise-slide`：300 秒。
+
+`artifact wait` 是通用命令，默认仍为 300 秒。手动等待媒体任务时，应传入与该媒体类型匹配的超时，否则可能在队列较慢时过早超时。
+
+### 语言选项
+
+大部分生成命令支持 `--language LANG`，优先级为：`--language` > `NOTEBOOKLM_HL` 环境变量 > 配置文件 > `'en'`。适用类型包括 `audio`、`video`、`cinematic-video`、`report`、`infographic`、`slide-deck`、`data-table`、`mind-map`。
+
+`quiz` 与 `flashcards` 也接受 `--language`，但只有显式传入时才会发送语言，`NOTEBOOKLM_HL` 与配置文件不会自动应用。`revise-slide` 不接受 `--language`。
+
+<Callout type="info" title="Python 的默认语言不同">
+CLI 会按上述优先级解析语言；Python API 在省略 `language` 时默认 `"en"`。传入 `language=None` 才会读取 `NOTEBOOKLM_HL` 并在未设置时回退 `"en"`。
+</Callout>
+
+### 延迟生成 `--later`
+
+`--later` 把生成排入队列，由服务端决定执行时间（通常是数小时后），返回 `status: "scheduled"`，且不能与 `--wait` 组合。支持的 Web/Android 类型：
+
+- `audio`
+- `video`（电影感视频除外）
+- `report`（包括 `--format study-guide`）
+- `quiz`
+- `flashcards`
+- `infographic`
+- `slide-deck`
+
+```bash
+notebooklm generate report --format study-guide --later --json
+notebooklm generate quiz --later --json
+notebooklm --backend android generate infographic --later --json
+```
+
+`--later --wait` 会在生成前被拒绝；请单独轮询返回的任务 ID。`--format cinematic` 或 `generate cinematic-video` 不支持 `--later`。延迟任务仍受账户配额与功能可用性约束。
+
+## 音频概览 `audio`
+
+生成播客式音频概览。
+
+```bash
+notebooklm generate audio [description] [OPTIONS]
+```
+
+| 选项 | 取值 | 默认 |
+| --- | --- | --- |
+| `--format` | `deep-dive`、`brief`、`critique`、`debate` | `deep-dive` |
+| `--length` | `short`、`default`、`long` | `default` |
+| `--later` | 排入队列 | 关闭 |
+
+示例：
+
+```bash
+# 基础播客，异步启动并立即返回
+notebooklm generate audio
+
+# 辩论格式与自定义指令
+notebooklm generate audio "Compare the two main viewpoints" --format debate
+
+# 生成并等待完成
+notebooklm generate audio "Focus on key points" --wait
+
+# 只用指定来源
+notebooklm generate audio -s src_abc -s src_def
+
+# JSON 输出
+notebooklm generate audio --json
+# {"task_id": "abc123...", "notebook_id": "nb456...", "status": "pending"}
+
+# 队列生成
+notebooklm generate audio --later --json
+# {"task_id": "...", "notebook_id": "nb456...", "status": "scheduled"}
+
+# 从文件读取长指令
+notebooklm generate audio --prompt-file instructions.txt --format debate
+```
+
+Python 对应 `client.artifacts.generate_audio(...)`，`AudioFormat` 为 `DEEP_DIVE`、`BRIEF`、`CRITIQUE`、`DEBATE`，`AudioLength` 为 `SHORT`、`DEFAULT`、`LONG`。
+
+## 视频概览 `video`
+
+```bash
+notebooklm generate video [description] [OPTIONS]
+```
+
+| 选项 | 取值 | 说明 |
+| --- | --- | --- |
+| `--format` | `explainer`、`brief`、`cinematic`、`short` | `short` 为固定风格的竖屏短视频 |
+| `--style` | `auto`、`custom`、`classic`、`whiteboard`、`kawaii`、`anime`、`watercolor`、`retro-print`、`heritage`、`paper-craft` | 不可与 `cinematic` 或 `short` 组合 |
+| `--style-prompt` | 文本 | `--style custom` 时必填；`cinematic`/`short` 下被拒绝 |
+
+约束与行为：
+
+- `cinematic` 使用 Veo 3 生成纪录片风格画面，忽略 `--style`，耗时约 30 到 40 分钟，需要 Google AI Ultra。
+- `short` 为竖屏短视频，视觉风格固定，不能传 `--style` 或 `--style-prompt`。
+- 默认超时 1800 秒；`cinematic` 默认 3600 秒。
+
+```bash
+# 儿童向讲解
+notebooklm generate video "Explain for 5 year olds" --style kawaii
+
+# 自定义视觉风格
+notebooklm generate video --style custom --style-prompt "hand-drawn diagrams"
+
+# 电影感视频
+notebooklm generate video --format cinematic "documentary overview"
+
+# 专业风格并等待完成
+notebooklm generate video --style classic --wait
+
+# 只用指定来源
+notebooklm generate video -s src_123 -s src_456
+```
+
+### `cinematic-video` 别名
+
+```bash
+notebooklm generate cinematic-video "Documentary about quantum physics"
+```
+
+它等价于 `video --format cinematic`，`--format` 在该子命令上被锁定为 `cinematic`。传入其他值会以退出码 `2` 和 `UsageError` 结束；需要非电影感格式时请使用 `generate video --format <other>`。
+
+Python 对应 `client.artifacts.generate_video(...)`，`VideoFormat` 为 `EXPLAINER`、`BRIEF`、`CINEMATIC`、`SHORT`；`VideoStyle` 包含 `AUTO_SELECT`、`CUSTOM`、`CLASSIC`、`WHITEBOARD`、`KAWAII`、`ANIME`、`WATERCOLOR`、`RETRO_PRINT`、`HERITAGE`、`PAPER_CRAFT`。
+
+## 幻灯片 `slide-deck`
+
+```bash
+notebooklm generate slide-deck [description] [OPTIONS]
+```
+
+| 选项 | 取值 | 默认 |
+| --- | --- | --- |
+| `--format` | `detailed`、`presenter` | `detailed` |
+| `--length` | `default`、`short` | `default` |
+
+```bash
+notebooklm generate slide-deck "include speaker notes"
+notebooklm generate slide-deck "executive summary" --format presenter --length short
+```
+
+Python 枚举：`SlideDeckFormat.DETAILED_DECK`、`PRESENTER_SLIDES`；`SlideDeckLength.DEFAULT`、`SHORT`。
+
+## 单页修订 `revise-slide`
+
+对已生成幻灯片的某一页做自然语言修改。
+
+```bash
+notebooklm generate revise-slide [description] --artifact <id> --slide N [OPTIONS]
+```
+
+必填项：
+
+- `-a, --artifact ID`：要修订的幻灯片 artifact ID。
+- `--slide N`：从 0 开始的页索引，`0` 表示第一页。
+
+```bash
+# 修改第一页
+notebooklm generate revise-slide "Move the title up" --artifact art123 --slide 0
+
+# 修改第四页并等待完成
+notebooklm generate revise-slide "Remove taxonomy table" --artifact art123 --slide 3 --wait
+```
+
+幻灯片必须已经完整生成，才能执行 `revise-slide`；artifact ID 可通过 `artifact list` 获取。该命令默认超时 300 秒，且不接受 `--language`。
+
+## 测验 `quiz`
+
+```bash
+notebooklm generate quiz [description] [OPTIONS]
+```
+
+| 选项 | 取值 | 默认 |
+| --- | --- | --- |
+| `--difficulty` | `easy`、`medium`、`hard` | `medium` |
+| `--quantity` | `fewer`、`standard`、`more` | `standard` |
+| `--question-types` | 逗号分隔：`multiple-choice`、`multiple-select`、`fill-in-the-blank`、`short-answer` | 全部 |
+| `--images / --text-only` | 使用来源图片或仅文本 | 服务端默认（含图片） |
+| `--language` | 语言代码 | 不发送 |
+
+```bash
+notebooklm generate quiz "focus on vocabulary terms"
+notebooklm generate quiz "test key concepts" --difficulty hard --quantity more
+notebooklm generate quiz --question-types multiple-choice,short-answer
+notebooklm generate quiz --text-only --wait
+```
+
+`--question-types` 传入非空列表时，Web 后端会把补集作为“避免”列表发送。Android 后端不支持该选项，会抛出 `UnsupportedOperationError`（除非选择包含全部类型，即默认值，此时不发送任何内容）。Python 的 `QuizQuestionType` 取值为 `MULTIPLE_CHOICE`、`MULTIPLE_SELECT`、`FILL_IN_THE_BLANK`、`SHORT_ANSWER`。
+
+## 闪卡 `flashcards`
+
+```bash
+notebooklm generate flashcards [description] [OPTIONS]
+```
+
+| 选项 | 取值 | 默认 |
+| --- | --- | --- |
+| `--difficulty` | `easy`、`medium`、`hard` | `medium` |
+| `--quantity` | `fewer`、`standard`、`more` | `standard` |
+| `--images / --text-only` | 使用来源图片或仅文本 | 服务端默认（含图片） |
+| `--language` | 语言代码 | 不发送 |
+
+```bash
+notebooklm generate flashcards "vocabulary terms only"
+notebooklm generate flashcards --quantity more --difficulty easy --wait
+```
+
+`quiz` 与 `flashcards` 都支持 `--later`，但延迟任务同样占用每日额度。
+
+## 信息图 `infographic`
+
+```bash
+notebooklm generate infographic [description] [OPTIONS]
+```
+
+| 选项 | 取值 | 默认 |
+| --- | --- | --- |
+| `--orientation` | `landscape`、`portrait`、`square` | `landscape` |
+| `--detail` | `concise`、`standard`、`detailed` | `standard` |
+| `--style` | `auto`、`sketch-note`、`professional`、`bento-grid`、`editorial`、`instructional`、`bricks`、`clay`、`anime`、`kawaii`、`scientific` | `auto` |
+
+```bash
+notebooklm generate infographic "include statistics and key findings"
+notebooklm generate infographic --orientation portrait --detail detailed
+```
+
+## 报告 `report`
+
+```bash
+notebooklm generate report [description] [OPTIONS]
+```
+
+| 选项 | 取值 | 默认 |
+| --- | --- | --- |
+| `--format` | `briefing-doc`、`study-guide`、`blog-post`、`custom` | `briefing-doc` |
+| `--append` | 追加到内置提示词的额外指令 | 无；`custom` 下无效 |
+
+```bash
+notebooklm generate report "Executive summary for stakeholders" --format briefing-doc
+
+# 只用指定来源
+notebooklm generate report --format study-guide -s src_001 -s src_002
+
+# 自定义报告：只给描述、不指定内置格式时按 custom 处理
+notebooklm generate report "Create a white paper analyzing the key trends"
+
+# 给内置模板追加指令
+notebooklm generate report --format study-guide --append "Target audience: beginners"
+notebooklm generate report --format briefing-doc --append "Focus on AI trends, keep it under 2 pages"
+
+# 从文件读取长提示词
+notebooklm generate report --prompt-file custom_report.txt
+```
+
+报告下载后是 Markdown，适合直接放入仓库或知识库。Python 的 `ReportFormat` 还包括后端限定的 `CONCEPT_EXPLANATION`：Web 端仍会拒绝，Android 端使用经过线上验证的灵活报告预设。
+
+## 数据表 `data-table`
+
+<Callout type="warn" title="NotebookLM 已停止新建 Data Table">
+NotebookLM Studio 不再支持创建新的 Data Table。`generate data-table` 在你请求创建时会发出警告，且不应依赖它产出新表。已经存在的 Studio 数据表仍可通过 `notebooklm download data-table` 导出。
+</Callout>
+
+```bash
+notebooklm generate data-table "compare concepts"
+```
+
+需要新的结构化数据时，改用对话让模型从来源中提取 CSV 文本：
+
+```bash
+notebooklm ask -n "$NOTEBOOK_ID" -s "$SOURCE_ID" --json \
+  "Return only CSV with columns date, description, and certificate_number."
+```
+
+`answer` 字段包含生成的文本。保存前请去掉代码围栏与引用标记，并逐行对照来源核验。只有已完成的 Studio artifact 才能通过 `download data-table` 获取。
+
+## 思维导图 `mind-map`
+
+NotebookLM 有两种不同的思维导图对象，CLI 用 `--kind` 选择：
+
+| 类型 | 行为 | 生成方式 |
+| --- | --- | --- |
+| `interactive`（默认） | Studio artifact，网页端现在创建的交互式导图 | 创建后轮询到完成 |
+| `note-backed` | 以笔记形式存储的 JSON 节点树 | 同步生成 |
+
+```bash
+notebooklm generate mind-map
+notebooklm generate mind-map --kind note-backed
+notebooklm generate mind-map --kind interactive --instructions "按章节组织"
+```
+
+约束：
+
+- `mind-map` 是同步命令，**不接受** `--wait`、`--timeout`、`--interval`、`--retry`、`--prompt-file`。
+- `--instructions` 是自由文本提示。交互式类型会可靠应用（它进入服务端认可的 `CREATE_ARTIFACT` 提示槽，`artifact get-prompt` 可以读回）；note-backed 类型会透传给 `GENERATE_MIND_MAP`，但服务端不一定会执行。
+- 两种类型都输出 `{mind_map, note_id, kind}`，都会出现在 `artifact list --type mind-map` 中，也都可以用 `download mind-map` 导出同一套 JSON 节点树。
+
+Python 侧使用 `client.mind_maps.generate(notebook_id, kind=MindMapKind.INTERACTIVE)` 或 `MindMapKind.NOTE_BACKED`。
+
+## 生成后：`artifact` 管理
+
+### `poll` 与 `wait` 的区别
+
+API 返回的同一个标识既充当生成期的 `task_id`，也充当出现在 `artifact list` 之后的 `artifact_id`。两个命令的差异是操作性的：
+
+- `artifact poll <task_id>`：单次非阻塞状态检查，直接传入 `generate` 返回的原始 `task_id`。它不会对 `artifact list` 做前缀匹配，因此可以在 `generate` 刚返回、artifact 尚未出现在任何列表中时立即使用。
+- `artifact wait <artifact_id>`：阻塞（指数退避）直到 `completed`、`failed` 或 `--timeout` 到期。接受完整 UUID 或能在 `artifact list` 中解析的唯一前缀。
+
+```bash
+# generate 返回 JSON 后立即轮询
+notebooklm generate audio -n nb456 --json
+notebooklm artifact poll task_abc -n nb456
+
+# 最多阻塞 600 秒
+notebooklm artifact wait task_abc -n nb456 --timeout 600 --json
+```
+
+`generate`、`artifact poll`、`artifact wait`、`artifact list` 应传入同一个 `-n/--notebook`。用 `-n` 选中的笔记本只对当次命令生效；省略时依次使用 `NOTEBOOKLM_NOTEBOOK` 与 `notebooklm use` 选中的笔记本。如果 `poll` 报告 `not_found` 或 `wait` 超时，但 `list` 能看到 artifact，请先比对两边的 notebook ID。
+
+### 失败重试
+
+`artifact retry <artifact_id>` 会就地重跑**失败**的 artifact（对应网页端的 Retry），不会先删除，ID 保持不变。默认立即返回 `Retry started: <id>`；`--wait` 会阻塞到终态。限流、配额或不可重试的同步拒绝会以非零退出码和类型化错误结束，而不是报告“已启动”。重试仍可能再次失败，可以对同一 ID 再次执行。
+
+```bash
+notebooklm artifact retry art123 --wait
+```
+
+### 列表、检查与导出
+
+```bash
+# 按类型过滤
+notebooklm artifact list --type audio --limit 5
+
+# 查看单个 artifact 与生成时使用的提示词
+notebooklm artifact get art123 --json
+notebooklm artifact get-prompt art123 --json
+
+# 重命名、删除
+notebooklm artifact rename art123 "Final cut"
+notebooklm artifact delete art123 -y --json
+
+# 导出报告到 Google Docs
+notebooklm artifact export art123 --title "Climate briefing" --type docs
+
+# 获取 AI 建议的报告主题
+notebooklm artifact suggestions --json
+```
+
+`artifact list --type` 可取 `all`、`audio`、`video`、`slide-deck`、`quiz`、`flashcard`、`infographic`、`data-table`、`mind-map`、`report`、`fantasy-map`、`file`。
+
+对思维导图执行 `artifact delete` 会清空其内容，而不是移除 artifact 条目：思维导图与笔记一起存储，Google 之后可能回收已清空的条目。此时 CLI 会打印 `Cleared mind map:`，而不是 `Deleted artifact:`。
+
+## 配额与等待建议
+
+生成额度按方案计算，以下是消费者方案的每日上限（Google 标注为“可能变更”）：
+
+| 类型 | Standard（免费） | Pro |
+| --- | --- | --- |
+| 音频概览 | 3 | 20 |
+| 视频概览 | 3 | 20 |
+| 其中电影感视频 | 不提供 | 2 |
+| 报告 | 10 | 100 |
+| 闪卡 | 10 | 100 |
+| 测验 | 10 | 100 |
+| 思维导图 | 10 | 100 |
+
+查询实时用量使用 `notebooklm usage`（加 `--json` 获取完整快照），不要只依赖静态表。
+
+等待策略：
+
+- **默认不等待，显式 `--wait`。** `--no-wait` 返回 `task_id` 后可先做其他工作，再用 `artifact poll` 检查。
+- **给媒体留足预算。** 音频默认 1200 秒、标准视频 1800 秒、电影感视频 3600 秒；账户媒体队列较慢时继续调大 `--timeout`。手动 `artifact wait` 默认只有 300 秒。
+- **区分超时类型。** `ArtifactPendingTimeoutError` 表示任务还在排队，`ArtifactInProgressTimeoutError` 表示任务已开始但未在预算内结束；Python 中可记录 `status_history` 与 `status_transitions` 诊断上游排队。
+- **限流用 `--retry`。** 生成命令支持指数退避重试，例如 `--retry 3`；`mind-map` 同步执行，不支持该选项。
+- **静默失败要复查。** 思维导图或数据表可能“看似生成”但没有出现，等待约 60 秒后检查 `artifact list`，或用更少、更相关的来源重试。
+- **限流时降速。** 批量生成多个 artifact 时在命令之间加入间隔，避免触发 `RateLimitError` 或 `RPCError`（`R7cb6c`）。更多排查见[故障排查](/docs/troubleshooting)。

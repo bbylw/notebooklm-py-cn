@@ -1,0 +1,420 @@
+---
+title: 笔记本、来源、对话与组织
+description: 使用 client.notebooks、sources、chat、notes、labels、collections、sharing、research 与 settings 完成日常操作。
+---
+
+本页按命名空间列出常用方法。所有方法都是异步的，除非另行标注；示例默认客户端已创建：
+
+```python
+from notebooklm import NotebookLMClient
+
+async with NotebookLMClient.from_storage() as client:
+    nb = await client.notebooks.create("示例笔记本")
+    nb_id = nb.id
+```
+
+## 笔记本
+
+| 方法 | 参数 | 返回 | 说明 |
+| --- | --- | --- | --- |
+| `list()` | - | `list[Notebook]` | 列出所有笔记本 |
+| `create(title)` | `title: str` | `Notebook` | 创建笔记本 |
+| `copy(notebook_id, title)` | `str, str` | `Notebook` | 复制笔记本及其来源和 Studio 产物；禁用自动传输重试以避免重复复制 |
+| `get(notebook_id)` | `str` | `Notebook` | 获取详情；缺失时抛出 `NotebookNotFoundError` |
+| `delete(notebook_id)` | `str` | `None` | 删除笔记本；幂等，无论是否存在都返回 `None` |
+| `rename(notebook_id, new_title)` | `str, str` | `Notebook` | 重命名并重新读取；缺失时抛出 `NotebookNotFoundError` |
+| `set_emoji(notebook_id, emoji)` | `str, str` | `Notebook` | 设置显示 emoji，传空字符串可清除 |
+| `update(notebook_id, *, title=None, emoji=None)` | `str, str \| None, str \| None` | `Notebook` | 一次 `MutateProject` 设置标题和/或 emoji；两者都为 `None` 时抛出 `ValidationError` |
+| `get_description(notebook_id)` | `str` | `NotebookDescription` | AI 摘要与建议主题 |
+| `suggest_prompts(notebook_id, *, source_ids=None, mode=4, query=None)` | `str, list[str] \| None, int, str \| None` | `list[PromptSuggestion]` | 建议提示词；`mode` 为 `1..10` |
+| `get_metadata(notebook_id)` | `str` | `NotebookMetadata` | 元数据与来源 |
+| `get_summary(notebook_id)` | `str` | `str` | 原始摘要文本 |
+| `get_share_url(notebook_id, artifact_id=None)` | `str, str \| None` | `str` | 生成分享 URL（同步方法，不发 RPC） |
+| `suggest_next_steps(notebook_id, *, source_ids=None)` | `str, list[str] \| None` | `list[NextStepSuggestion]` | 有依据的后续问题 |
+| `get_toolset_preferences(notebook_id)` | `str` | `list[ToolsetPreference]` | Connected Apps 偏好；仅 Web，Android 抛出 `UnsupportedOperationError` |
+| `remove_from_recent(notebook_id)` | `str` | `None` | 从“最近查看”移除 |
+| `get_raw(notebook_id)` | `str` | `Any` | 原始响应；Web 为列表，Android 为已知字段字典 |
+
+```python
+notebooks = await client.notebooks.list()
+for nb in notebooks:
+    print(f"{nb.id}: {nb.title} ({nb.sources_count} sources)")
+
+nb = await client.notebooks.create("草稿")
+nb = await client.notebooks.update(nb.id, title="最终版本")
+
+copied = await client.notebooks.copy(nb.id, "最终版本 - 副本")
+
+desc = await client.notebooks.get_description(nb.id)
+print(desc.summary)
+for topic in desc.suggested_topics:
+    print(topic.question)
+
+metadata = await client.notebooks.get_metadata(nb.id)
+print(metadata.title)
+```
+
+<Callout type="warn" title="delete() 与 rename() 的返回值">
+  自 v0.7.0 起，`delete()` 返回 `None`（此前为硬编码 `True`），且删除不存在的目标是成功的幂等操作。`rename()` 返回重命名后的对象，目标缺失时抛出 `*NotFoundError`；传 `return_object=False` 可跳过回读并返回 `None`。
+</Callout>
+
+<Callout type="info" title="get() 会更新“最近查看”">
+  `GET_NOTEBOOK` 不是只读操作：后端会写入 `lastViewedTime`，因此 `notebooks.get()` 会改变 Web UI 中的“最近”排序。`notebooks.list()` 不会。若需要把笔记本移出列表，使用 `remove_from_recent()`。`last_viewed_at` 不是修改时间，不能用来推断内容是否被编辑。
+</Callout>
+
+## 来源
+
+| 方法 | 参数 | 返回 | 说明 |
+| --- | --- | --- | --- |
+| `list(notebook_id, *, strict=False, statuses=None, types=None)` | `str, bool, Collection[SourceStatus] \| None, Collection[SourceType] \| None` | `list[Source]` | 列出并按规范化后的状态/类型过滤 |
+| `search(notebook_id, query, *, source_ids=None, limit=None)` | `str, str, Sequence[str] \| None, int \| None` | `list[RelevantChunk]` | 跨来源检索相关段落，按全局相关性排序 |
+| `get(notebook_id, source_id)` | `str, str` | `Source` | 缺失时抛出 `SourceNotFoundError` |
+| `get_or_none(notebook_id, source_id)` | `str, str` | `Source \| None` | 缺失时返回 `None` |
+| `get_fulltext(notebook_id, source_id, *, output_format="text")` | `str, str, Literal["text", "markdown"]` | `SourceFulltext` | 获取完整内容；`"markdown"` 需要 `markdown` extra |
+| `get_guide(notebook_id, source_id)` | `str, str` | `SourceGuide` | AI 摘要与关键词，使用 `guide.summary` |
+| `add_url(notebook_id, url, *, wait=False, wait_timeout=120.0, title=None)` | `str, str, bool, float, str \| None` | `Source` | 添加 URL；自动识别 YouTube |
+| `add_urls_batch(notebook_id, urls)` | `str, list[str]` | `list[SourceBatchItemOutcome]` | 单次批量添加，按输入顺序返回结果 |
+| `add_text(notebook_id, title, content, *, wait=False, wait_timeout=120.0, idempotent=False)` | `str, str, str, bool, float, bool` | `Source` | 添加文本内容 |
+| `add_file(notebook_id, file_path, mime_type=None, *, wait=False, wait_timeout=120.0, title=None, on_progress=None)` | `str, str \| Path, str \| None, ...` | `Source` | 可续传上传；`mime_type` 覆盖扩展名推断 |
+| `add_drive(notebook_id, file_id, title, mime_type="application/vnd.google-apps.document", *, wait=False, wait_timeout=120.0)` | `str, str, str, str, ...` | `Source` | 按引用添加 Google Drive 文档 |
+| `list_play_books()` | - | `list[PlayBook]` | 列出 Google Play Books 库（仅美国、18+） |
+| `add_play_book(notebook_id, content_id, *, wait=False, wait_timeout=120.0)` | `str, str, ...` | `Source` | 按 `content_id` 添加 Play Book |
+| `rename(notebook_id, source_id, new_title, *, return_object=True)` | `str, str, str, bool` | `Source \| None` | 重命名；缺失时抛出 `SourceNotFoundError` |
+| `refresh(notebook_id, source_id)` | `str, str` | `None` | 重新抓取 URL/Drive 内容 |
+| `check_freshness(notebook_id, source_id)` | `str, str` | `bool` | 内容是否需要刷新 |
+| `delete(notebook_id, source_id)` | `str, str` | `None` | 删除来源；幂等 |
+| `delete_many_with_outcomes(notebook_id, source_ids)` | `str, Sequence[str]` | `list[SourceDeleteOutcome]` | 受监督的批量清理，保留输入顺序与重复项 |
+| `wait_until_ready(notebook_id, source_id, timeout=120.0, ...)` | `str, str, float, ...` | `Source` | 轮询到 `READY` |
+| `add_urls_async(notebook_id, urls)` | `str, list[str]` | `list[Source]` | 非阻塞排队，返回仍在处理的占位行 |
+| `append_text(notebook_id, source_id, text, *, header="")` | `str, str, str, str` | `None` | 在已有来源末尾追加纯文本 |
+| `copy(notebook_id, source_ids, target_notebook_id)` | `str, list[str], str` | `list[CopiedSource]` | 复制来源到另一个笔记本 |
+| `wait_until_registered(notebook_id, source_id, timeout=30.0, ...)` | `str, str, float, ...` | `Source` | 只等待来源在服务端可见 |
+| `wait_for_sources(notebook_id, source_ids, timeout=120.0, **kwargs)` | `str, list[str], float, ...` | `list[Source]` | 并行等待多个来源就绪 |
+| `wait_all_until_ready(notebook_id, source_ids, timeout=120.0, initial_interval=1.0, max_interval=10.0, backoff_factor=1.5, transient_error_types=None)` | `str, list[str], ...` | `list[SourceWaitResult]` | 每个轮询周期只读一次笔记本快照；失败结果按顺序返回而不抛出 |
+
+### 添加与等待来源
+
+```python
+from pathlib import Path
+
+await client.sources.add_url(nb_id, "https://example.com/article")
+await client.sources.add_url(nb_id, "https://youtube.com/watch?v=...")
+
+await client.sources.add_text(nb_id, "我的笔记", "这里是要索引的内容...")
+
+await client.sources.add_file(nb_id, Path("./document.pdf"))
+await client.sources.add_file(
+    nb_id,
+    Path("./report.pdf"),
+    title="Q4 战略备忘录",
+    on_progress=lambda sent, total: print(f"{sent}/{total}"),
+)
+
+source = await client.sources.add_file(nb_id, "recording.wav", wait=True)
+```
+
+`add_file()` 默认 `wait=False`：当字节传输完成就返回，返回值上的 `PROCESSING` 只是占位状态。要观察上传后的处理结果，需要等待：
+
+```python
+from notebooklm import SourceProcessingError, SourceTimeoutError
+
+source = await client.sources.add_file(nb_id, "recording.wav")
+try:
+    ready = await client.sources.wait_until_ready(nb_id, source.id, timeout=300)
+except SourceProcessingError as exc:
+    print(f"该来源不会就绪：{exc}")
+except SourceTimeoutError:
+    print("仍在处理，稍后再次轮询")
+```
+
+`SourceProcessingError` 表示来源**不会**就绪；`SourceTimeoutError` 表示**尚未**就绪。上传失败后注册行会被保留，并可能停留在 `SourceStatus.PREPARING`，需要调用方自行对账与清理。
+
+### 过滤、搜索与全文
+
+```python
+from notebooklm import SourceStatus, SourceType
+
+ready_documents = await client.sources.list(
+    nb_id,
+    statuses={SourceStatus.READY},
+    types={SourceType.PDF, SourceType.DOCX, SourceType.GOOGLE_DOCS},
+)
+
+# 需要可信计数时使用严格快照。
+actual_count = len(await client.sources.list(nb_id, strict=True))
+
+chunks = await client.sources.search(nb_id, "revenue growth", limit=5)
+for chunk in chunks:
+    print(chunk.rank, chunk.source_id, chunk.text)
+
+fulltext = await client.sources.get_fulltext(nb_id, chunks[0].source_id)
+print(fulltext.char_count, fulltext.content[:200])
+
+guide = await client.sources.get_guide(nb_id, chunks[0].source_id)
+print(guide.summary, guide.keywords)
+```
+
+`statuses` 与 `types` 内部按 OR 匹配，两个维度之间按 AND 匹配；显式空集合表示不匹配任何来源。`strict=True` 会对畸形行、缺少判别字段的行或冲突的重复 ID 抛出异常。
+
+### Play Books 与批量添加
+
+```python
+books = await client.sources.list_play_books()
+exportable = next(b for b in books if not b.export_disabled)
+source = await client.sources.add_play_book(nb_id, exportable.content_id, wait=True)
+
+batch = await client.sources.add_urls_batch(
+    nb_id, ["https://example.com/a", "https://example.com/b"]
+)
+for item in batch:
+    print(item.input, item.outcome.commit_state, item.source and item.source.id)
+```
+
+## 对话
+
+| 方法 | 参数 | 返回 | 说明 |
+| --- | --- | --- | --- |
+| `ask(notebook_id, question, source_ids=None, conversation_id=None)` | `str, str, list[str] \| None, str \| None` | `AskResult` | 提问；`source_ids=None` 使用全部来源 |
+| `configure(notebook_id, goal=None, response_length=None, custom_prompt=None)` | `str, ChatGoal \| None, ChatResponseLength \| None, str \| None` | `None` | 整体写入对话设置，不做合并 |
+| `get_settings(notebook_id)` | `str` | `ChatSettings` | 读取当前 `goal` / `response_length` / `custom_prompt` |
+| `get_history(notebook_id, limit=100, conversation_id=None)` | `str, int, str \| None` | `list[tuple[str, str]]` | 最近对话的问答对 |
+| `get_history_turns(notebook_id, limit=100, conversation_id=None)` | `str, int, str \| None` | `list[ChatHistoryTurn]` | 单条消息，按时间从旧到新 |
+| `get_conversation_turns(notebook_id, conversation_id, limit=2)` | `str, str, int` | `Any` | 原始轮次载荷 |
+| `get_conversation_id(notebook_id)` | `str` | `str \| None` | 最近会话 ID |
+| `session_status(notebook_id, conversation_id=None)` | `str, str \| None` | `ChatSessionStatus` | 会话是否正在生成 |
+| `cancel(notebook_id, conversation_id=None)` | `str, str \| None` | `None` | 幂等停止生成 |
+| `delete_conversation(notebook_id, conversation_id)` | `str, str` | `None` | 破坏性删除服务端会话 |
+| `save_answer_as_note(notebook_id, ask_result, *, title=None)` | `str, AskResult, str \| None` | `Note` | 将答案保存为保留引用的笔记 |
+
+```python
+from notebooklm import ChatGoal, ChatResponseLength
+
+result = await client.chat.ask(nb_id, "主要主题是什么？")
+print(result.answer)
+print(result.conversation_id)
+
+for ref in result.references:
+    print(f"[{ref.citation_number}] {ref.source_id}")
+
+result = await client.chat.ask(
+    nb_id,
+    "请展开第一点",
+    conversation_id=result.conversation_id,
+)
+
+await client.chat.configure(
+    nb_id,
+    goal=ChatGoal.LEARNING_GUIDE,
+    response_length=ChatResponseLength.LONGER,
+    custom_prompt="侧重实际应用",
+)
+
+status = await client.chat.session_status(nb_id, result.conversation_id)
+if status.generating:
+    await client.chat.cancel(nb_id, result.conversation_id)
+
+if result.references:
+    note = await client.chat.save_answer_as_note(nb_id, result, title="关键引用")
+```
+
+`conversation_id=None` 与服务端 Web UI 的默认行为一致：把问题接到当前会话；重复调用会延续同一会话。若要强制开启新会话，先调用 `delete_conversation()` 删除最近会话，下一步 `ask()` 才会新建。删除不可恢复。
+
+`get_history()` 返回 `(问题, 答案)` 对；需要区分失败、过期或空答案时使用 `get_history_turns()`：
+
+```python
+turns = await client.chat.get_history_turns(nb_id, conversation_id=result.conversation_id)
+for turn in turns:
+    if turn.role != 2:  # 1 = 问题，2 = 答案
+        continue
+    if turn.state == "error":
+        print("答案生成失败或已过期")
+    elif turn.is_empty:
+        print("答案为空", turn.empty_answer_reason)
+```
+
+`configure()` 会整体覆盖设置，省略的字段会重置为默认值。需要保留其他字段的部分更新时，先调用 `get_settings()` 再合并写入。
+
+## 笔记
+
+| 方法 | 参数 | 返回 | 说明 |
+| --- | --- | --- | --- |
+| `list(notebook_id)` | `str` | `list[Note]` | 列出文本笔记，不含思维导图 |
+| `create(notebook_id, title="New Note", content="")` | `str, str, str` | `Note` | 创建纯文本笔记 |
+| `get(notebook_id, note_id)` | `str, str` | `Note` | 缺失时抛出 `NoteNotFoundError` |
+| `get_or_none(notebook_id, note_id)` | `str, str` | `Note \| None` | 缺失时返回 `None` |
+| `update(notebook_id, note_id, content, title)` | `str, str, str, str` | `None` | 更新内容与标题 |
+| `delete(notebook_id, note_id)` | `str, str \| list[str]` | `None` | 一次请求删除一个或多个笔记；幂等 |
+| `list_mind_maps(notebook_id)` | `str` | `list[Any]` | 列出笔记式思维导图原始行 |
+| `delete_mind_map(notebook_id, mind_map_id)` | `str, str` | `None` | 删除思维导图；幂等 |
+
+```python
+note = await client.notes.create(nb_id, title="会议记录", content="讨论要点...")
+notes = await client.notes.list(nb_id)
+
+await client.notes.update(nb_id, note.id, "更新后的内容", "新标题")
+await client.notes.delete(nb_id, note.id)
+
+# 批量删除
+await client.notes.delete(nb_id, [item.id for item in notes])
+```
+
+批量删除不返回逐条回执。发生错误或取消后，应重新读取 `notes.list()` 并对比 ID，确认哪些笔记仍然存在。
+
+## 标签
+
+`Label` 是笔记本内的来源分组，成员关系为多对多；标签持有 `source_ids`，来源本身不反向引用标签。
+
+| 方法 | 参数 | 返回 | 说明 |
+| --- | --- | --- | --- |
+| `list(notebook_id)` | `str` | `list[Label]` | 列出标签及成员 |
+| `get(notebook_id, label_id)` | `str, str` | `Label` | 缺失时抛出 `LabelNotFoundError` |
+| `get_or_none(notebook_id, label_id)` | `str, str` | `Label \| None` | 缺失时返回 `None` |
+| `sources(notebook_id, label_id)` | `str, str` | `list[Source]` | 展开为来源对象 |
+| `generate(notebook_id, *, scope="unlabeled")` | `str, Literal["all", "unlabeled"]` | `list[Label]` | AI 分组；`scope="all"` 会清空并重建全部标签 |
+| `create(notebook_id, name, emoji="")` | `str, str, str` | `Label` | 创建空标签 |
+| `rename(notebook_id, label_id, name, *, return_object=True)` | `str, str, str, bool` | `Label \| None` | 重命名并保留 emoji |
+| `set_emoji(notebook_id, label_id, emoji, *, return_object=True)` | `str, str, str, bool` | `Label \| None` | 设置 emoji |
+| `update(notebook_id, label_id, *, name=None, emoji=None, return_object=True)` | `str, str, ...` | `Label \| None` | 同时设置名称和/或 emoji |
+| `add_sources(notebook_id, label_id, source_ids, *, return_object=True)` | `str, str, list[str], bool` | `Label \| None` | 追加成员，不影响其他标签 |
+| `remove_sources(notebook_id, label_id, source_ids, *, return_object=True)` | `str, str, list[str], bool` | `Label \| None` | 仅取消该标签的成员关系 |
+| `delete(notebook_id, label_ids)` | `str, str \| list[str]` | `None` | 批量删除标签，来源不受影响 |
+
+```python
+labels = await client.labels.generate(nb_id)  # 只处理未标注来源
+for label in labels:
+    print(label.id, label.name, len(label.source_ids))
+
+papers = await client.labels.create(nb_id, "论文")
+await client.labels.add_sources(nb_id, papers.id, [source_id])
+
+members = await client.labels.sources(nb_id, papers.id)
+await client.labels.rename(nb_id, papers.id, "研究论文")
+await client.labels.delete(nb_id, papers.id)
+```
+
+`add_sources` 与 `remove_sources` 对每个 ID 各发一次 RPC（先去重），跨 ID 不是原子操作。
+
+## 收藏集
+
+`Collection` 是账户级的笔记本分组，与 `Label` 的来源分组不同。成员关系同样为多对多。
+
+| 方法 | 参数 | 返回 | 说明 |
+| --- | --- | --- | --- |
+| `list()` | - | `list[Collection]` | 列出账户内所有收藏集 |
+| `get(collection_id)` | `str` | `Collection` | 缺失时抛出 `CollectionNotFoundError` |
+| `get_or_none(collection_id)` | `str` | `Collection \| None` | 缺失时返回 `None` |
+| `notebooks(collection_id)` | `str` | `list[Notebook]` | 展开为笔记本对象 |
+| `create(name)` | `str` | `Collection` | 发送创建请求；当前响应无法与调用关联，会以 `UNKNOWN` 证据抛出 `CollectionError` |
+| `rename(collection_id, name, *, return_object=True)` | `str, str, bool` | `Collection \| None` | 重命名并保留 emoji |
+| `add_notebooks(collection_id, notebook_ids, *, return_object=True)` | `str, list[str], bool` | `Collection \| None` | 追加笔记本 |
+| `remove_notebooks(collection_id, notebook_ids, *, return_object=True)` | `str, list[str], bool` | `Collection \| None` | 仅取消成员关系 |
+| `delete(collection_ids)` | `str \| list[str]` | `None` | 批量删除收藏集，成员笔记本不受影响 |
+
+```python
+from notebooklm import CollectionError
+
+try:
+    await client.collections.create("2026 研究")
+except CollectionError as error:
+    print(error.reconciliation_candidates)  # 仅候选，需用 list() 核实
+
+for coll in await client.collections.list():
+    print(f"{coll.id}: {coll.name} ({len(coll.notebook_ids)} notebooks)")
+
+await client.collections.add_notebooks("verified-collection-id", [nb_id])
+await client.collections.remove_notebooks("verified-collection-id", [nb_id])
+await client.collections.delete("verified-collection-id")
+```
+
+`create()` 目前无法确认新建行，请不要把返回的候选 ID 当作成功凭据；先调用 `list()` 独立核实，再继续操作。
+
+## 分享
+
+| 方法 | 参数 | 返回 | 说明 |
+| --- | --- | --- | --- |
+| `get_status(notebook_id)` | `str` | `ShareStatus` | 当前分享配置 |
+| `set_public(notebook_id, public)` | `str, bool` | `ShareStatus` | 启用或关闭公开链接 |
+| `set_view_level(notebook_id, level)` | `str, ShareViewLevel` | `ShareStatus` | 设置查看者可访问的内容 |
+| `set_users(notebook_id, grants, notify, welcome_message)` | `str, list[tuple[str, SharePermission]], bool, str` | `ShareStatus` | 一次设置多个用户权限（upsert） |
+| `add_user(notebook_id, email, permission, notify, welcome_message)` | `str, str, SharePermission, bool, str` | `ShareStatus` | 分享给用户 |
+| `update_user(notebook_id, email, permission)` | `str, str, SharePermission` | `ShareStatus` | 更新用户权限 |
+| `remove_user(notebook_id, email)` | `str, str` | `ShareStatus` | 移除用户访问 |
+
+```python
+from notebooklm import SharePermission, ShareViewLevel
+
+status = await client.sharing.get_status(nb_id)
+print(status.is_public, [u.email for u in status.shared_users])
+
+status = await client.sharing.set_public(nb_id, True)
+print(status.share_url)
+
+await client.sharing.set_view_level(nb_id, ShareViewLevel.CHAT_ONLY)
+
+await client.sharing.set_users(
+    nb_id,
+    [
+        ("viewer@example.com", SharePermission.VIEWER),
+        ("editor@example.com", SharePermission.EDITOR),
+    ],
+    notify=True,
+    welcome_message="欢迎加入",
+)
+```
+
+用户权限是 **upsert**：尚未分享的地址会被添加，已有权限的地址会被替换。`add_user()` 与 `update_user()` 只是意图包装，区别主要在默认 `notify`。同一批次中重复出现同一个邮箱会在客户端抛出 `ValueError`；批量移除只在所有目标当前都被分享时才生效。
+
+## 研究
+
+| 方法 | 参数 | 返回 | 说明 |
+| --- | --- | --- | --- |
+| `start(notebook_id, query, source="web", mode="fast")` | `str, str, str, str` | `ResearchStart` | 启动研究；`mode` 为 `"fast"` 或 `"deep"`，深度研究仅支持 Web |
+| `discover(notebook_id, query, *, mode="default")` | `str, str, str` | `ResearchTask` | 同步 Web 发现（约 8 秒） |
+| `poll(notebook_id, task_id=None)` | `str, str \| None` | `ResearchTask` | 查询状态；多个任务并存且未指定 `task_id` 时抛出 `AmbiguousResearchTaskError` |
+| `wait_for_completion(notebook_id, task_id=None, *, timeout=1800, initial_interval=5)` | `str, str \| None, float, float` | `ResearchTask` | 等待研究完成 |
+| `import_sources(notebook_id, task_id, sources)` | `str, str, Sequence[dict \| ResearchSource]` | `list[dict]` | 导入发现结果 |
+| `import_sources_with_verification(notebook_id, task_id, sources, *, max_elapsed=1800, initial_delay=5, backoff_factor=2, max_delay=60, allow_duplicate=False)` | `str, str, Sequence[ResearchSourceInput], ...` | `list[dict[str, str]]` | 带只读核验的导入 |
+| `cancel(notebook_id, run_id)` | `str, str` | `None` | 取消进行中的任务；fire-and-forget |
+
+```python
+result = await client.research.start(nb_id, "AI safety regulations")
+task_id = result.task_id
+
+status = await client.research.wait_for_completion(
+    nb_id,
+    task_id=task_id,
+    timeout=1800,
+    initial_interval=5,
+)
+
+imported = await client.research.import_sources(nb_id, task_id, list(status.sources)[:5])
+print(f"Imported {len(imported)} sources")
+```
+
+同一笔记本上并发运行多个研究任务（Web 与 Drive、快速与深度）时，始终把 `task_id` 传给 `poll()` 与 `wait_for_completion()`，否则可能解析到“最新任务”。`cancel()` 的 `run_id` 使用 `poll().task_id`；深度研究应使用 `start()` 返回的 `report_id`，而不是深度会话的 `task_id`。
+
+`import_sources()` 可能少报实际导入数量，调用后应重新 `client.sources.list(nb_id)` 核实最终来源集合。需要过滤报告中实际引用的来源时，可使用 `notebooklm.research.select_cited_sources`。
+
+## 设置
+
+| 方法 | 返回 | 说明 |
+| --- | --- | --- |
+| `get_output_language()` | `str \| None` | 当前输出语言 |
+| `get_account_limits()` | `AccountLimits` | 笔记本与来源限额 |
+| `get_usage()` | `UsageSummary` | 实时计算用量快照 |
+| `get_user_settings()` | `UserSettings` | 一次请求同时返回限额与语言 |
+| `set_output_language(language)` | `str \| None` | 设置产物生成语言 |
+
+```python
+lang = await client.settings.get_output_language()
+limits = await client.settings.get_account_limits()
+settings = await client.settings.get_user_settings()
+usage = await client.settings.get_usage()
+
+if usage.available:
+    print(usage.active_window, usage.is_exhausted)
+
+await client.settings.set_output_language("zh_Hans")
+```
+
+输出语言是**账户级全局设置**，会影响该账户下所有笔记本的产物生成。更多 CLI 对应命令见 [CLI：笔记本与对话](/docs/cli/notebooks-chat) 与 [CLI：来源](/docs/cli/sources)。

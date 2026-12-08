@@ -1,0 +1,288 @@
+---
+title: 下载与导出
+description: 将音频、视频、幻灯片、报告、思维导图、数据表、测验与闪卡下载到本地，并批量命名、导出到 Anki 与 Obsidian。
+---
+
+生成完成后，`notebooklm download <type>` 负责把 artifact 取回本地。它支持单条选择、批量下载、试运行预览与冲突处理，覆盖网页端不提供的批量与结构化导出能力。
+
+本页说明选择器、输出格式与常见集成。生成参数见[内容生成](/docs/guides/generation)，Python 侧方法见 [Python API：artifacts](/docs/python-api/artifacts)。
+
+## 通用选择器
+
+每个 `download` 子命令共享同一组选择、安全与输出选项：
+
+| 选项 | 说明 |
+| --- | --- |
+| `-n, --notebook ID` | 目标笔记本；省略时使用当前上下文 |
+| `-a, --artifact ID` | 按 artifact ID 选择，支持唯一前缀 |
+| `--all` | 下载该类型的全部 artifact |
+| `--latest` | 只下载最新一条；未提供 ID 或名称时的默认行为 |
+| `--earliest` | 只下载最早一条 |
+| `--name TEXT` | 按标题模糊匹配（大小写与重音不敏感的子串匹配） |
+| `--dry-run` | 只预览将要下载的文件，不写入磁盘 |
+| `--force` | 覆盖已存在的文件 |
+| `--no-clobber` | 不覆盖已存在文件：单条下载失败，`--all` 跳过冲突项 |
+| `--json` | 以 JSON 输出结果 |
+
+冲突规则：`--latest` 与 `--earliest` 互斥，`--force` 与 `--no-clobber` 互斥。两者都不指定时，默认行为是**自动重命名**，不会静默覆盖。
+
+选择顺序是“先过滤、再计数、后取最新/最早”：`--name` 或 `-a` 先缩小候选集；若只剩一条则直接选中；多条时按创建时间取 `--earliest` 或默认的最新一条。`--all` 跳过单选逻辑，下载过滤后的全部条目。
+
+```bash
+# 预览而不下载
+notebooklm download audio --all --dry-run
+
+# 按标题选择
+notebooklm download slide-deck --name "Final Presentation"
+
+# 按 ID 选择
+notebooklm download report -a art123 ./briefing.md
+```
+
+## 输出格式
+
+| 类型 | 默认扩展名 | 说明 |
+| --- | --- | --- |
+| `audio` | `.m4a` | 音频概览；AAC 音频封装在 MP4 容器中 |
+| `video` | `.mp4` | 视频概览 |
+| `slide-deck` | `.pdf` 或 `.pptx` | 默认 PDF，`--format pptx` 导出可编辑 PowerPoint |
+| `infographic` | `.png` | 信息图图片 |
+| `report` | `.md` | 报告 Markdown（Briefing Doc、Study Guide 等） |
+| `mind-map` | `.json` | 层级节点树 |
+| `data-table` | `.csv` | UTF-8 with BOM，便于 Excel 打开 |
+| `quiz` | `.json` / `.md` / `.html` | 默认 JSON，可选 Markdown 或 HTML |
+| `flashcards` | `.json` / `.md` / `.html` | 默认 JSON，可选 Markdown 或 HTML |
+
+<Callout type="info" title="音频的实际容器">
+下载注册表把音频定义为 `.m4a` 与 `audio/mp4`，因为 Audio Overview 的字节是 MP4 容器中的 AAC，而不是 MP3。README 与部分历史文档仍以 MP3 描述该能力；以实际下载文件的扩展名与内容为准。Python 的 `download_audio` 文档写作 MP4/MP3，同样以返回路径的实际格式为准。
+</Callout>
+
+使用 `--all` 且不提供输出路径时，文件写入该类型的默认目录：
+
+| 类型 | 默认目录 |
+| --- | --- |
+| `audio` | `./audio` |
+| `video` | `./video` |
+| `slide-deck` | `./slide-decks` |
+| `infographic` | `./infographic` |
+| `report` | `./reports` |
+| `mind-map` | `./mind-maps` |
+| `data-table` | `./data-tables` |
+| `quiz` | `./quizzes` |
+| `flashcards` | `./flashcards` |
+
+## 各类型示例
+
+### 音频与视频
+
+```bash
+# 最新播客，指定路径
+notebooklm download audio ./podcast.m4a
+
+# 全部音频到默认目录
+notebooklm download audio --all
+
+# 最新视频
+notebooklm download video --latest
+
+# 电影感视频别名（与普通视频共享 artifact 类型）
+notebooklm download cinematic-video ./documentary.mp4
+```
+
+`download cinematic-video` 是 `download video` 的别名；电影感与标准视频使用同一个 artifact 类型，因此两者都会被该命令选中。
+
+### 幻灯片
+
+```bash
+# 默认 PDF
+notebooklm download slide-deck ./slides.pdf
+
+# 可编辑 PowerPoint
+notebooklm download slide-deck --format pptx
+
+# 按名称选择并指定输出
+notebooklm download slide-deck --name "Quarterly Review" ./review.pdf
+```
+
+若输出路径的扩展名与 `--format` 不一致，CLI 会在 stderr 给出警告，但仍按所选格式写入；建议让路径与格式保持一致。
+
+### 信息图与报告
+
+```bash
+notebooklm download infographic ./info.png
+notebooklm download infographic --all
+
+notebooklm download report ./report.md
+notebooklm download report --name "Study Guide" ./study-guide.md
+```
+
+报告下载会从 artifact 中提取 Markdown 内容，适用于 Briefing Doc、Study Guide、Blog Post 等格式。
+
+### 思维导图
+
+```bash
+notebooklm download mind-map ./concept-map.json
+```
+
+两种思维导图（interactive 与 note-backed）都可以用该命令导出，输出同为 JSON 节点树：
+
+```json
+{
+  "name": "Topic",
+  "children": [
+    { "name": "Subtopic", "children": [] }
+  ]
+}
+```
+
+### 数据表
+
+```bash
+notebooklm download data-table ./research-data.csv
+```
+
+CSV 使用 UTF-8 with BOM 编码，便于 Excel 正确识别中文。只有已存在的 Studio 数据表可以下载；NotebookLM 已停止新建 Data Table，替代方案见[内容生成](/docs/guides/generation)。
+
+### 测验与闪卡
+
+```bash
+# 默认 JSON
+notebooklm download quiz quiz.json
+notebooklm download flashcards cards.json
+
+# Markdown（可读格式）
+notebooklm download quiz --format markdown quiz.md
+notebooklm download flashcards --format markdown cards.md
+
+# 原始 HTML
+notebooklm download flashcards --format html cards.html
+```
+
+| 格式 | 内容 |
+| --- | --- |
+| `json` | 保留完整 API 字段。测验包含 `answerOptions`、`rationale`、`isCorrect`、`hint`；闪卡把 `f`/`b` 规范化为 `front`/`back` |
+| `markdown` | 人类可读；测验用 `[x]`/`[ ]` 复选框标记正确答案，闪卡为 Q/A 结构 |
+| `html` | NotebookLM 返回的原始 HTML |
+
+JSON 外层结构为 `{"title": ..., "questions": [...]}`（测验）或 `{"title": ..., "cards": [...]}`（闪卡）。
+
+## 批量下载与自动重命名
+
+`--all` 是批量导出的核心：
+
+```bash
+# 全部信息图到 ./infographic
+notebooklm download infographic --all
+
+# 全部音频到指定目录
+notebooklm download audio --all ./archive/audio
+
+# 先预览文件名与数量
+notebooklm download quiz --all --dry-run --json
+```
+
+批量模式的命名规则：
+
+- 文件名来自 artifact 标题，而不是索引或 ID。
+- 非法字符 `/ \ : * ? " < > |` 会被替换为下划线。
+- 首尾的点与空格会被去除；清理后为空时使用 `untitled`。
+- 超长标题会截断，为扩展名与重复后缀预留空间。
+- 同一批次内重名时追加 ` (2)`、` (3)` 等后缀，例如 `Summary (2).md`。
+
+冲突处理：
+
+- **默认（未指定 `--force` 或 `--no-clobber`）**：自动重命名为 `FILE (2)`、`FILE (3)`，直到找到空闲路径。
+- **`--force`**：直接覆盖已有文件。
+- **`--no-clobber`**：单条下载在文件存在时报错 `File exists: <path>`；`--all` 会跳过冲突项并继续其余下载。
+
+输出路径的相对路径以**调用命令时所在目录**为基准，而不是进程稍后的工作目录；绝对路径原样使用。
+
+## 导出到 Anki
+
+闪卡的 JSON 已经规范化为 `front`/`back`，可以直接转换成 Anki 可导入的 TSV：
+
+```bash
+notebooklm download flashcards --all ./flashcards
+
+for f in ./flashcards/*.json; do
+  jq -r '.cards[] | [.front, .back] | @tsv' "$f" > "${f%.json}.tsv"
+done
+
+# 然后在 Anki 中选择“导入文件”，使用 Basic 笔记类型
+```
+
+如果只需要人工复习，闪卡的 Markdown 采用 Q/A 结构，适合直接阅读或放入笔记系统。HTML 适合保留 NotebookLM 原始排版。
+
+## 导出到 Obsidian
+
+在 vault 根目录执行下载，让生成物直接落到知识图谱中：
+
+```bash
+cd ~/vault
+
+mkdir -p NotebookLM/Reports NotebookLM/Maps NotebookLM/Flashcards
+
+notebooklm download report --all ./NotebookLM/Reports
+notebooklm download mind-map --all ./NotebookLM/Maps
+notebooklm download flashcards --format markdown --all ./NotebookLM/Flashcards
+```
+
+建议：
+
+- 报告是 Markdown，保留引用标记，便于回查来源。
+- 思维导图 JSON 可交给支持该节点结构的可视化工具，或由脚本转换为 Markdown 大纲。
+- 把 `notebooklm download ... --all` 放入定时任务，可以让笔记库持续接收最新的研究简报；配合 `auth refresh --quiet` 可在无人值守环境刷新会话。
+
+## Python API 对应方法
+
+| 方法 | 输出格式 |
+| --- | --- |
+| `download_audio(notebook_id, output_path, artifact_id=None)` | 音频文件（实际为 `.m4a`，`audio/mp4`） |
+| `download_video(notebook_id, output_path, artifact_id=None)` | MP4 |
+| `download_infographic(notebook_id, output_path, artifact_id=None)` | PNG |
+| `download_slide_deck(notebook_id, output_path, artifact_id=None, output_format="pdf")` | `"pdf"` 或 `"pptx"` |
+| `download_report(notebook_id, output_path, artifact_id=None)` | Markdown |
+| `download_mind_map(notebook_id, output_path, artifact_id=None)` | JSON 节点树 |
+| `download_data_table(notebook_id, output_path, artifact_id=None)` | CSV |
+| `download_quiz(notebook_id, output_path, artifact_id=None, output_format="json")` | `"json"`、`"markdown"`、`"html"` |
+| `download_flashcards(notebook_id, output_path, artifact_id=None, output_format="json")` | `"json"`、`"markdown"`、`"html"` |
+
+```python
+from notebooklm import NotebookLMClient
+
+async with NotebookLMClient.from_storage() as client:
+    await client.artifacts.download_audio(nb_id, "podcast.m4a")
+    await client.artifacts.download_slide_deck(nb_id, "slides.pptx", output_format="pptx")
+    await client.artifacts.download_quiz(nb_id, "quiz.md", output_format="markdown")
+    await client.artifacts.download_flashcards(nb_id, "cards.json")
+```
+
+行为说明：
+
+- 省略 `artifact_id` 时，保留各后端既有的按类型选择顺序（通常是最近一条）。
+- artifact 缺失或不可用时，沿用对应方法的错误契约。
+- 报告下载会提取 artifact 中的 Markdown 内容；思维导图返回包含 `name` 与 `children` 的树；数据表会把富文本解析为 CSV 行列。
+- 认证媒体传输使用所属客户端的下载服务：Web 使用当前 cookie 状态，Android 使用其资源服务。
+- 不支持的格式会抛出 `ValidationError`。
+
+需要先准备选择再下载时，可以使用 `prepare_downloads`：
+
+```python
+from notebooklm.types import ArtifactDownloadRequest, ArtifactType
+
+listing = await client.artifacts.prepare_downloads(
+    ArtifactDownloadRequest(nb_id, ArtifactType.AUDIO)
+)
+selection = next(item for item in listing.selections if item.artifact_id == artifact_id)
+await client.artifacts.download(selection, "overview.m4a")
+```
+
+`ArtifactDownloadListing` 携带 `selections`、`is_complete` 以及有界的组件失败信息。列表不完整时无法证明“不存在”“最新一条”或“全量下载是穷尽的”，应用层会在创建文件前拒绝这些不确定的选择。
+
+## 注意事项
+
+- **只下载已完成的 artifact。** 生成中的任务请先用 `artifact wait` 或 `artifact poll` 确认终态。
+- **下载只读取已有 artifact。** 它不会触发新的生成；导出到 Google Docs/Sheets 使用 `artifact export`，与本地下载是不同操作。
+- **数据表仅限存量。** 新建已被 NotebookLM 停止支持，下载只对后端仍返回的已完成表有效。
+- **批量前先试运行。** `--dry-run --json` 会列出将写入的文件名，适合在定时任务或 agent 流程中先校验。
+- **输出目录会自动创建。** `--all` 与带目录的单条下载都会创建缺失的父目录。

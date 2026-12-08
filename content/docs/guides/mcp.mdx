@@ -1,0 +1,240 @@
+---
+title: MCP 服务器
+description: 把 NotebookLM 暴露给 Claude Desktop、Claude Code、Cursor、Windsurf 等 MCP 客户端，支持本地 stdio、远程 HTTP、只读模式和多账户。
+---
+
+MCP（Model Context Protocol）服务器把 NotebookLM 的能力包装成一组标准工具，供任意兼容 MCP 的客户端调用：管理笔记本与来源、基于来源问答、生成和下载 Studio 产物、运行深度研究。它是 CLI 同一套业务逻辑之上的薄适配层，因此行为与 `notebooklm <command>` 基本一致。
+
+<Callout type="warn" title="实验性 / 预览">
+  MCP 服务器位于可选的 `mcp` extra 中。工具名称、参数和输出结构**不受**库的 semver 兼容保证约束，可能在不同版本之间变化。基础安装 `pip install notebooklm-py` 不受影响，服务器及其依赖只在安装 `mcp` extra 时引入。
+</Callout>
+
+## 安装与认证
+
+```bash
+# 安装 MCP 依赖（包含 fastmcp）
+pip install "notebooklm-py[mcp]"
+
+# 或者不安装，直接从 PyPI 运行
+uvx --from "notebooklm-py[mcp]" notebooklm-mcp --help
+```
+
+服务器复用已保存的认证配置，**不会自己登录**。首次使用前先执行一次：
+
+```bash
+notebooklm login
+# 未安装包时也可以：
+uvx --from "notebooklm-py[mcp]" notebooklm login
+```
+
+凭据按 profile 存放在 `~/.notebooklm/` 下。服务器启动时绑定**活动 profile**，也可以通过 `--profile` 指定。profile 与多账户配置详见[配置说明](/docs/configuration)。
+
+如果使用 Android 后端，需要安装 Android 运行时以及一次性交互式引导所需的浏览器依赖：
+
+```bash
+pip install "notebooklm-py[mcp,android,browser]"
+notebooklm --profile work login --master-token --account you@example.com
+notebooklm-mcp --profile work --backend android
+```
+
+完成引导后，MCP 运行时只需要 `[mcp,android]`；独立部署环境可以不再安装 `[browser]`。Android 在服务器打开客户端时用 `master_token.json` 换取短期 bearer 凭据。仅含 cookie 的 profile 和 `NOTEBOOKLM_AUTH_JSON` 只适用于 Web 后端。
+
+## 连接客户端
+
+最快的接入方式是自动写入客户端配置：
+
+```bash
+notebooklm mcp install claude-desktop   # 或 claude-code | cursor | windsurf
+```
+
+| 客户端 | 写入的配置文件 |
+|--------|----------------|
+| `claude-desktop` | `claude_desktop_config.json`（按操作系统存放） |
+| `claude-code` | `~/.claude.json`（用户级） |
+| `cursor` | `~/.cursor/mcp.json` |
+| `windsurf` | `~/.codeium/windsurf/mcp_config.json` |
+
+安装器写入的条目通过 `uvx` 启动服务器，因此宿主机只需要安装 `uv`：
+
+```json
+{
+  "mcpServers": {
+    "notebooklm": {
+      "command": "uvx",
+      "args": ["--from", "notebooklm-py[mcp]", "notebooklm-mcp"]
+    }
+  }
+}
+```
+
+重复执行是幂等的，不会覆盖同一配置文件中的其他服务器。安装完成后需要**重启客户端**，因为大多数宿主只在启动时读取 MCP 配置。Claude Desktop 还可以从 [GitHub Releases](https://github.com/teng-lin/notebooklm-py/releases/latest) 的 Assets 下载预构建 `.mcpb` 扩展包，使用“Install Extension”一键安装。
+
+## 本地运行与传输
+
+控制台入口是 `notebooklm-mcp`：
+
+```bash
+notebooklm-mcp                          # stdio，默认，适合桌面宿主
+notebooklm-mcp --profile work           # 绑定指定认证 profile
+notebooklm-mcp --read-only              # 只注册只读工具
+notebooklm-mcp --backend android        # 使用 Android 适配器
+notebooklm-mcp --transport http         # 回环 HTTP，127.0.0.1:9420
+notebooklm-mcp --transport http --port 9000
+```
+
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| `--profile` | 活动 profile | 进程绑定的认证 profile |
+| `--read-only` | `false` | 只注册带 `readOnlyHint` 的工具；等价于 `NOTEBOOKLM_MCP_READ_ONLY=1` |
+| `--backend` | `web` | `web` 或 `android`，覆盖 `NOTEBOOKLM_BACKEND` |
+| `--transport` | `stdio` | `stdio` 或 `http`（仅回环） |
+| `--host` | `127.0.0.1` | 仅 HTTP；非回环地址默认拒绝 |
+| `--port` | `9420` | 仅 HTTP |
+| `--log-level` | `INFO` | 日志写入 stderr，stdout 保持纯 JSON-RPC |
+
+<Callout type="info" title="HTTP bearer token 只能通过环境变量提供">
+  服务器没有 `--token` 参数。HTTP bearer token 只从 `NOTEBOOKLM_MCP_TOKEN` 读取，避免通过 `ps aux` 泄露。默认的 `127.0.0.1` 回环绑定允许不带 token，但 Host 头仍受 DNS rebinding 防护约束。
+</Callout>
+
+`stdio` 适合 Claude Desktop、Claude Code、Cursor 和 Windsurf，这些宿主会把服务器作为子进程启动。`http` 适合本地 Web 客户端，或在同一台机器上让多个客户端共享一个服务器实例。绑定非回环地址需要**同时**设置 `NOTEBOOKLM_MCP_ALLOW_EXTERNAL_BIND=1` 并提供认证；缺少认证时服务器会拒绝启动（fail closed）。
+
+## 远程部署
+
+配合 master token 认证，HTTP 传输可以在无人值守的情况下长期运行，作为 **remote connector** 供 Claude Code、Claude Desktop、claude.ai、移动端和 ChatGPT 使用。上游仓库的 `deploy/` 目录提供了 Docker + Compose + 隧道 sidecar 的一体化栈，可选 Cloudflare 或 Tailscale Funnel：
+
+- **Cloudflare**：需要一个托管在 Cloudflare 账户中的域名。
+- **Tailscale Funnel**：不需要域名，提供免费的 `*.ts.net` HTTPS 主机名。
+
+隧道在边缘终止 TLS，因此不需要公网 IP、开放端口或自行管理证书。完整的部署步骤见上游 [`deploy/README.md`](https://github.com/teng-lin/notebooklm-py/blob/main/deploy/README.md)，通常在 `deploy/` 目录内执行 `make setup`，完成一次手动隧道步骤后再执行 `make up`。
+
+同一个 `/mcp` 端点可以同时支持两种认证方式：
+
+- **Claude Code / Desktop**：静态 `NOTEBOOKLM_MCP_TOKEN` bearer，通过 `Authorization` 头传递。
+- **claude.ai（Web / 移动端）与 ChatGPT（Developer Mode）**：可选的**自托管 OAuth**。设置 `NOTEBOOKLM_MCP_OAUTH_PASSWORD`（至少 16 个随机字符）和 `NOTEBOOKLM_MCP_OAUTH_BASE_URL`（只写公开源站，不要带 `/mcp`）。两个连接器界面只支持 OAuth，没有 bearer 输入框；不设置这两个变量时只启用 bearer 模式。
+
+<Callout type="warn" title="远程部署必须使用专用账号">
+  挂载的 `master_token.json` 是持久的全账户凭据。远程部署应使用**专用或一次性 Google 账号**；该单租户方案不支持多租户托管。OAuth 刷新令牌长期有效，轮换密码不会撤销它们；真正的撤销方式是删除 OAuth 状态文件并重启。
+</Callout>
+
+远程文件传输通过短期签名 URL 完成。设置 `NOTEBOOKLM_MCP_PUBLIC_URL` 为公开源站后，`source_add type=file` 和 `studio_download` 会返回可点击的上传或下载链接；未配置时这两个工具会明确报“not configured”，其他工具不受影响。普通上传链接有效期 15 分钟，组件上传池 60 分钟，下载链接 30 分钟。较小的文件也可以通过 `source_add(..., bytes_base64=..., filename=...)` 在通道内传输（约 7 KB 以内）。
+
+## 工具清单概览
+
+服务器暴露 **39 个工具**，按领域划分如下。完整参数与输出结构见上游 `docs/mcp-guide.md`。
+
+| 领域 | 代表工具 |
+|------|----------|
+| **笔记本** | `notebook_list`、`notebook_create`、`notebook_describe`、`notebook_rename`、`notebook_delete` |
+| **来源** | `source_list`、`source_read`、`source_search`、`source_add`、`source_add_drive_file`、`source_rename`、`source_delete`、`source_wait`、`await_upload` |
+| **对话** | `chat_ask`、`chat_start`、`chat_status`、`chat_cancel`、`chat_configure`、`suggest_prompts` |
+| **笔记** | `note_save`（创建或更新；读取与删除合并到 Studio 工具） |
+| **Studio** | `studio_list`、`studio_generate`、`studio_status`、`studio_download`、`studio_rename`、`studio_retry`、`studio_delete` |
+| **研究** | `research_start`、`research_status`、`research_import`、`research_cancel` |
+| **分享** | `share_status`、`share_set_access`、`share_set_user`、`share_remove_user` |
+| **服务器** | `server_info` |
+
+所有工具遵循一致的约定：
+
+- **默认返回 JSON**：读/等待类工具返回 JSON 文本内容块，并提供相同的 `structured_content`。
+- **名称或 ID**：笔记本、来源、笔记、产物参数都接受人类可读标题或 ID，按精确标题、唯一标题前缀、完整 ID、唯一 ID 前缀解析。
+- **回传规范 ID**：响应会回显 `notebook_id`，必要时回显 `source_ids` 或 `artifact_id`，便于串联后续调用。
+- **破坏性操作需要确认**：`notebook_delete`、`source_delete`、`studio_delete`、`share_remove_user` 默认只返回 `needs_confirmation` 预览，不执行删除；需要重新提交预览中的规范 ID 并带 `confirm=true`。
+- **扩大分享范围需要确认**：`share_set_user` 的每次授权，以及 `share_set_access` 将受限笔记本改为公开时，都需要 `confirm=true`。收紧权限或只修改查看级别不受此限制。
+- **长任务非阻塞**：`studio_generate`、`research_start`、`chat_start` 立即返回 `task_id`，再通过对应的 `studio_status`、`research_status`、`chat_status` 轮询。
+
+## 只读模式
+
+```bash
+notebooklm-mcp --read-only
+# 或
+NOTEBOOKLM_MCP_READ_ONLY=1 notebooklm-mcp
+```
+
+只读模式只注册带 `readOnlyHint` 的工具，省略所有修改/破坏性工具以及文件传输路由。适合让代理先做检索、分析和问答，而不允许改动笔记本内容。支持 MCP 注解的宿主可以自动放行只读调用，并对破坏性调用单独设卡。
+
+## 多账户与 profiles
+
+默认情况下服务器绑定单个 profile。需要同时服务多个预配置账户时，使用 `--profiles` 显式开启多账户模式：
+
+```bash
+# Web 后端
+notebooklm-mcp --profiles work,personal
+
+# Android 后端
+notebooklm-mcp --backend android --profiles work,personal
+
+# 也可以使用环境变量
+NOTEBOOKLM_MCP_PROFILES=work,personal NOTEBOOKLM_BACKEND=android notebooklm-mcp
+```
+
+启用两个或更多 profile 后，**每次工具调用都必须带 `profile` 参数**：
+
+```json
+{"name": "notebook_list", "arguments": {"profile": "work"}}
+```
+
+这条规则同样适用于 `server_info`、确认预览和后续任务轮询。`tools/list` 会声明该必填参数，服务器说明中会列出配置的名称。多账户模式没有会话级默认账户，也没有回退 profile；名称必须与配置完全一致，未知名称会校验失败。
+
+- `--profile` 与 `--profiles` 互斥。
+- 显式 `--profile` 覆盖 `NOTEBOOKLM_MCP_PROFILES`。
+- `--profiles` 只有一个条目时，仍保持单 profile 行为和工具 schema。
+- Web 多账户要求每个 profile 拥有自己的 `storage_state.json` 或可读的 `master_token.json`；复制同一个 Web 会话会被拒绝。
+- Android 多账户要求每个 profile 都有有效的 `master_token.json`。
+- 同一账户的多个 profile 仍然共享 Google 账户配额。
+
+## 安全与权限
+
+<Callout type="warn" title="凭据等同于账户访问权">
+  `storage_state.json` 与 `master_token.json` 都是账户级凭据。不要把凭据提交到版本库、写入日志或放进不可信的进程环境。无人值守场景应使用专用账号。
+</Callout>
+
+关键边界：
+
+- **HTTP 默认只监听回环地址**。绑定非回环地址必须显式允许，并且必须配置认证；服务器在网络绑定但缺少认证时会拒绝启动。
+- **bearer token 只从环境变量读取**，没有命令行参数，避免进程列表泄露。
+- **Host 头防护**：回环 HTTP 也会拒绝 Host 不是回环字面量的请求，防止 DNS rebinding。
+- **stdio 文件路径默认关闭**。只有设置了 `NOTEBOOKLM_MCP_ALLOWED_ROOTS` 才允许 `source_add(source_type="file", path=...)` 读取服务器主机路径；允许根目录不能是用户主目录、NotebookLM 配置目录或文件系统根，凭据文件和浏览器 profile 目录始终拒绝。文件会先复制到私有临时目录，不跟随符号链接。
+- **远程文件传输使用 HMAC 签名 URL**，不是 bearer 或 OAuth；链接会在服务器重启后失效，并有过期时间。
+- **破坏性操作与扩大分享范围需要 `confirm=true`**，预览阶段不会写入任何内容。
+
+## 常见客户端配置示例
+
+自动安装器写入的 stdio 配置如下，可手动放入 Claude Desktop、Cursor 或 Windsurf 的配置文件：
+
+```json
+{
+  "mcpServers": {
+    "notebooklm": {
+      "command": "uvx",
+      "args": ["--from", "notebooklm-py[mcp]", "notebooklm-mcp"],
+      "env": {
+        "NOTEBOOKLM_PROFILE": "default"
+      }
+    }
+  }
+}
+```
+
+远程连接器：
+
+- **claude.ai / ChatGPT**：在自定义连接器界面填写 `https://<你的隧道主机>/mcp`，选择 OAuth 并输入 `NOTEBOOKLM_MCP_OAUTH_PASSWORD`。
+- **Claude Code / Desktop**：使用同一 URL，并在支持自定义请求头的客户端中设置 `Authorization: Bearer <NOTEBOOKLM_MCP_TOKEN>`。
+
+## 故障排查
+
+| 现象 | 处理 |
+|------|------|
+| `AUTH` 错误或“not authenticated” | 在终端执行 `notebooklm login`（或 `notebooklm -p <profile> login`）。服务器会惰性打开客户端，刷新后的凭据会在下一次工具调用时生效。 |
+| 找不到 `uvx` / `uv` | 安装 uv：`curl -LsSf https://astral.sh/uv/install.sh \| sh`（macOS/Linux）。 |
+| 客户端看不到工具 | 确认已执行 `notebooklm mcp install <client>`，并**重启客户端**。 |
+| 升级后出现 `Unknown tool` | 宿主缓存了旧工具清单。移除并重新添加连接器；部分宿主仅重连不够。 |
+| 账户不对 | 单 profile 用 `--profile` 或 `NOTEBOOKLM_PROFILE`；多账户用 `--profiles` 并在每次调用中传 `profile`。 |
+| `RATE_LIMITED` | 按 `retry_after_seconds` 退避重试；该字段缺失表示延迟未知。 |
+
+## 相关页面
+
+<Cards>
+  <Card title="Android 后端" href="/docs/guides/android" />
+  <Card title="REST API 服务" href="/docs/guides/rest" />
+  <Card title="配置与 profiles" href="/docs/configuration" />
+</Cards>

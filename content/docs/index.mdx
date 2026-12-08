@@ -1,0 +1,206 @@
+---
+title: 概览
+description: notebooklm-py 是 Google NotebookLM（Gemini Notebook）的非官方 Python 客户端，提供 Python API、CLI、MCP 与 REST 四种使用方式。
+---
+
+`notebooklm-py` 是 Google NotebookLM 的非官方 Python 客户端与 Agent 技能包。它通过未公开的 Google 接口，把笔记本管理、来源导入、基于来源的问答、内容生成与产物下载全部搬到代码里，可以用 Python、命令行或 AI Agent 驱动。
+
+<Callout type="info" title="产品更名说明">
+2026 年 7 月，Google 将 **NotebookLM** 更名为 **Gemini Notebook**。它仍是同一个独立产品，现在也可以从 Gemini 应用内进入；旧链接会自动跳转，本库继续驱动同一套底层服务，行为不变。Python 包名保持 `notebooklm-py`。默认服务地址已切换为 `https://notebook.google.com`。
+</Callout>
+
+<Callout type="warn" title="非官方项目，请自行评估风险">
+本库使用**未公开的 Google 接口**，Google 可以随时更改内部端点而不另行通知。
+
+- 项目与 Google 无关，属于社区项目。
+- 接口可能失效，功能可能随时中断。
+- 速率限制真实存在，高频使用会被限流。
+- 没有 Google 的稳定性承诺、弃用通知或 SLA。
+
+它适合原型、研究和个人项目。生产使用前请阅读[安全说明](/docs/security)，并做好降级与重试设计。
+</Callout>
+
+## 什么是 notebooklm-py
+
+NotebookLM 是一个**基于来源**（grounded）的问答引擎：Gemini 阅读你提供的资料，并基于这些资料作答、给出引用。`notebooklm-py` 把这一能力封装成可编程接口，让你把“昂贵的阅读与分析”交给 NotebookLM，把编排、校验和最终处理留给自己。
+
+它覆盖了网页版的大部分功能，并补上了网页界面不提供的编程能力：
+
+| 类别 | 能力 |
+| --- | --- |
+| 笔记本 | 创建、复制（含来源与 Studio 产物）、列出、重命名、删除 |
+| 来源 | URL、YouTube、文件（PDF、文本、Markdown、Word、EPUB、音频、视频、图片）、Google Drive、粘贴文本；刷新、获取导读与全文 |
+| 对话 | 提问、会话历史、自定义人设、建议起始问题 |
+| 笔记 | 创建、列出、重命名、删除；保存回答与会话历史 |
+| 来源标签 | AI 生成或手动主题标签；增删来源归属；按标签筛选来源 |
+| 研究 | Web 与 Drive 研究代理（fast / deep 模式），支持自动导入 |
+| 分享 | 公开/私有链接、用户权限（查看者/编辑者）、查看级别控制 |
+
+内容生成覆盖全部产物类型：
+
+| 类型 | 可选参数 | 下载格式 |
+| --- | --- | --- |
+| 音频概览 | 4 种格式（deep-dive、brief、critique、debate）、3 种长度、50 种以上语言 | MP3 |
+| 视频概览 | 4 种格式（explainer、brief、cinematic、short）、8 种视觉风格（另含 auto/custom），以及 `cinematic-video` CLI 别名 | MP4 |
+| 幻灯片 | 详细或演讲者格式，长度可调；支持逐页修改 | PDF、PPTX |
+| 信息图 | 3 种方向、3 种细节级别 | PNG |
+| 测验 | 数量与难度可配置 | JSON、Markdown、HTML |
+| 抽认卡 | 数量与难度可配置 | JSON、Markdown、HTML |
+| 报告 | 简报文档、学习指南、博客文章或自定义提示 | Markdown |
+| 数据表 | 通过自然语言定义结构 | CSV |
+| 思维导图 | 层级节点树，两种类型：note-backed JSON 与新的交互式 Studio 地图 | JSON |
+
+### 网页版之外的能力
+
+以下能力在 API/CLI 中很容易实现，在网页版中则要逐项点击，部分功能网页版根本不提供：
+
+- **批量下载**：一次下载某一类型的全部产物。
+- **测验/抽认卡导出**：输出结构化 JSON、Markdown 或 HTML。
+- **思维导图数据提取**：导出层级 JSON，供可视化工具使用。
+- **数据表 CSV 导出**：把结构化表格下载为电子表格。
+- **幻灯片导出为 PPTX 或 PDF**：获得可编辑的 PowerPoint 或 PDF。
+- **逐页修改幻灯片**：用自然语言提示修改单页。
+- **报告模板定制**：在内置格式模板后追加额外指令。
+- **保存会话历史**：把整段问答（而非单条回答）保存为笔记本笔记。
+- **来源全文访问**：读取任意来源被索引的文本内容。
+- **编程式分享**：不打开界面即可管理权限。
+
+## 四种使用方式
+
+| 方式 | 适合场景 |
+| --- | --- |
+| **Python API** | 应用集成、异步工作流、自定义流水线 |
+| **CLI** | Shell 脚本、快速任务、CI/CD 自动化 |
+| **MCP Server** | Claude Desktop/Code、Codex 等 Agent；本地 stdio，或经 Cloudflare/Tailscale 隧道自托管的远程连接器 |
+| **REST Server** | 在受保护的 HTTP 路由上做本地自动化，无需每次调用都启动 CLI 进程 |
+
+MCP 与 REST 服务器都支持通过 `--profiles` 在后端上服务多个 profile。URL 导入可选启用 `source add --fallback-fetch`，在网页抓取失败时以静态文本方式恢复内容，需要安装 `impersonate` 与 `markdown` extras。
+
+### API 后端
+
+默认后端是成熟的 **Web（`batchexecute`）** 传输。自 v0.8.2 起，还可以选择 **Android 后端**：它使用 NotebookLM 的移动 gRPC 服务与 bearer 认证。CLI 用 `--backend android`（或 `NOTEBOOKLM_BACKEND=android`）选择；Python 用 `NotebookLMClient.from_storage(backend="android")` 或 `NotebookLMClient(..., backend="android")`。
+
+Android 运行时需要显式安装，它**不包含**在 `all` extra 中：
+
+```bash
+pip install "notebooklm-py[android,browser]"
+notebooklm login --master-token --account you@example.com
+notebooklm --backend android list --json
+```
+
+Android 后端从选中 profile 的 `master_token.json` 读取凭据，并按需换取短期移动 bearer token，因此类型化命名空间调用不依赖浏览器 Cookie 会话、Web 构建标签或 Web RPC ID。全部 11 个公开命名空间都可用，不会回退到 Web 传输。由于持久 master token 是权限很高的完整账户凭据，请使用专用账号并妥善保护 profile。详见[Android 后端指南](/docs/guides/android)。
+
+## 最小安装与示例
+
+CLI 用户与 AI Agent 推荐用 `uv tool` 或 `pipx` 做隔离安装，避免与现代 macOS、Debian/Ubuntu 的系统 Python 冲突（PEP 668）：
+
+```bash
+uv tool install "notebooklm-py[browser]"
+# 或者：pipx install "notebooklm-py[browser]"
+
+notebooklm login                        # 首次运行自动下载 Chromium（约 170 MB），然后完成 Google 登录
+notebooklm auth check --test --json     # 验证：期望 "status": "ok"
+```
+
+只作为 Python 库嵌入应用时，不需要 Playwright 或 Chromium：
+
+```bash
+uv add notebooklm-py
+# 或在虚拟环境中：pip install notebooklm-py
+```
+
+最小 Python 示例：
+
+```python
+import asyncio
+from notebooklm import NotebookLMClient
+
+
+async def main():
+    async with NotebookLMClient.from_storage() as client:
+        nb = await client.notebooks.create("Research")
+        await client.sources.add_url(nb.id, "https://example.com", wait=True)
+
+        result = await client.chat.ask(nb.id, "Summarize this")
+        print(result.answer)
+
+        status = await client.artifacts.generate_audio(nb.id, instructions="make it fun")
+        await client.artifacts.wait_for_completion(nb.id, status.task_id)
+        await client.artifacts.download_audio(nb.id, "podcast.m4a")
+
+
+asyncio.run(main())
+```
+
+最小 CLI 流程：
+
+```bash
+notebooklm create "My Research"
+notebooklm use <notebook_id>
+notebooklm source add "https://en.wikipedia.org/wiki/Artificial_intelligence"
+notebooklm ask "What are the key themes?"
+notebooklm generate audio "make it engaging" --wait
+notebooklm download audio ./podcast.m4a
+```
+
+<Callout type="info" title="长提示词请用 --prompt-file">
+`ask`、基于提示的 `generate` 命令和 `source add-research` 都支持 `--prompt-file PATH`，从文件读取提示或查询文本，适合超出命令行长度限制的内容。它与 `source add ./file.pdf` 不同：后者仍然把该文件作为 NotebookLM 来源上传。
+</Callout>
+
+## 文档导航
+
+<Cards>
+  <Card title="安装" href="/docs/getting-started/installation">
+    按使用场景选择安装方式、可选 extras、平台差异与首次登录。
+  </Card>
+  <Card title="快速开始" href="/docs/getting-started/quickstart">
+    从登录到生成并下载第一个产物，走通完整闭环。
+  </Card>
+  <Card title="功能指南" href="/docs/guides/sources">
+    来源、研究、生成、下载、笔记、组织、MCP、REST 与 Android。
+  </Card>
+  <Card title="CLI 参考" href="/docs/cli">
+    完整命令、参数、退出码与脚本化约定。
+  </Card>
+  <Card title="Python API" href="/docs/python-api">
+    客户端、命名空间、类型与错误处理的完整参考。
+  </Card>
+  <Card title="MCP 服务器" href="/docs/guides/mcp">
+    为 Claude Desktop/Code、Codex 等 Agent 暴露工具，支持本地与远程部署。
+  </Card>
+  <Card title="配置" href="/docs/configuration">
+    配置目录、profile、语言、环境变量、超时与并发。
+  </Card>
+  <Card title="故障排除" href="/docs/troubleshooting">
+    认证、Playwright 安装、限流、超时与后端差异的排查方法。
+  </Card>
+  <Card title="安全" href="/docs/security">
+    凭据文件的敏感级别、权限、共享机器与泄露应急。
+  </Card>
+  <Card title="常见问题" href="/docs/faq">
+    是否官方、是否收费、与网页版的差异等高频疑问。
+  </Card>
+  <Card title="更新日志" href="/docs/changelog">
+    近期版本变更、v0.8.0 破坏性变更与升级方式。
+  </Card>
+</Cards>
+
+## 与上游项目的关系
+
+本站是 [teng-lin/notebooklm-py](https://github.com/teng-lin/notebooklm-py) 的**简体中文文档**。内容与代码行为以该仓库为准，当前对应上游 **v0.8.7**（2026-12-03 发布）。
+
+- 本库源码、Issue 与发行版均在上游仓库维护。
+- 本站只做中文转写与本地化导航，不改变任何功能语义。
+- 版本号、命令、错误信息与上游保持一致；若两者出现差异，以上游代码与 CHANGELOG 为准。
+- 上游完整变更记录见 [CHANGELOG.md](https://github.com/teng-lin/notebooklm-py/blob/main/CHANGELOG.md)。
+
+<Callout type="success" title="推荐阅读顺序">
+新用户按“安装 → 快速开始 → 功能指南”阅读；脚本与自动化用户重点看 CLI 参考与配置；遇到认证或限流问题先查故障排除；准备部署到服务器或共享环境时务必阅读安全说明。
+</Callout>
+
+## 版本与许可
+
+- 当前文档对应版本：**v0.8.7**
+- Python 要求：**3.10 及以上**（已在 3.10、3.11、3.12、3.13、3.14、3.15 上分类测试）
+- 许可证：**MIT**
+- 项目性质：**非官方、社区维护**，与 Google 无隶属关系

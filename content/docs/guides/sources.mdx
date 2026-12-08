@@ -1,0 +1,307 @@
+---
+title: 来源管理
+description: 添加 URL、YouTube、本地文件、Google Drive 与 Play Books 来源，并检查全文、等待处理、维护过期内容。
+---
+
+NotebookLM 是一个基于来源（grounding）的引擎：回答、引用和生成物都建立在笔记本内的来源之上。来源管理因此是整条流水线的第一步，也是决定回答质量的关键。
+
+本页覆盖来源的添加、读取、等待、维护与配额策略。研究与自动导入见[深度研究](/docs/guides/research)，生成见[内容生成](/docs/guides/generation)；完整命令表见 [CLI 来源参考](/docs/cli/sources)。
+
+## 支持的来源类型
+
+| 类型 | 说明 | 添加方式 |
+| --- | --- | --- |
+| 网页 URL | 普通网页，由 NotebookLM 抓取并索引 | `source add "https://..."` |
+| YouTube | 视频页 URL，自动转写后建立索引 | `source add "https://www.youtube.com/watch?v=..."` |
+| 本地文件 | PDF、文本、Markdown、Word、EPUB、音频、视频、图片 | `source add ./file.pdf` |
+| Google Drive 原生文档 | Google Docs、Slides、Sheets 与 Drive 中的 PDF，按引用导入 | `source add-drive` |
+| Drive 仅上传文件 | `epub`、`docx`、`pptx`、`txt`、`md`、`rtf`、`odt`、`csv`、`tsv`、`pdf` 等 | `source add-drive-file` |
+| Google Play Books | 电子书（Expert Intelligence，仅美国、18 岁以上） | `source books` / `source add-book` |
+| 粘贴文本 | 直接作为内容写入的纯文本 | `source add "一段文字"` 或 stdin |
+
+文件上传接受的主要扩展名包括 `.pdf`、`.txt`、`.md`、`.markdown`、`.doc`、`.docx`、`.pptx`、`.rtf`、`.odt`、`.csv`、`.tsv`、`.epub`。HTML 家族（`.html`、`.htm`、`.xhtml`、`.xht`）会被上传端点拒绝，需要先转换为文本、Markdown 或 PDF。旧版 `.ppt` 会被识别为文件形状，但从未被证明可上传，因此只会得到警告而不会走上传路径。
+
+## 添加来源
+
+### 自动分类顺序
+
+未指定 `--type` 时，`source add` 按以下顺序判断参数：
+
+1. 含 `://`，按 URL 处理（内部再区分 `url` 与 `youtube`）。
+2. 路径在磁盘上存在，按文件上传。这里检查的是**存在性**而非扩展名，因此 `deck.pptx`、`./deck.pptx` 以及无扩展名的 `notes` 都会作为文件上传。
+3. 其余情况，按 `text` 处理，把参数本身作为内容写入。
+
+第 3 步最容易踩坑：`source add dekc.pptx` 会创建一个内容就是字符串 `dekc.pptx` 的来源。为了暴露这种拼写错误，看起来像文件但不存在的参数会带警告添加：
+
+```console
+$ notebooklm source add dekc.pptx
+warning: 'dekc.pptx' looks like a path but does not exist; ingesting as inline
+text. Pass --type text to suppress this warning, or check the path for typos.
+```
+
+使用 `--type text` 可以完全关闭检测；使用 `--type file` 则强制走上传路径，文件缺失时会直接报错，而不是回退为文本。`--type` 的取值为 `url`、`text`、`file`、`youtube`。
+
+### 常用选项
+
+| 选项 | 作用 |
+| --- | --- |
+| `-n, --notebook ID` | 目标笔记本，优先级高于 `NOTEBOOKLM_NOTEBOOK` 与当前上下文 |
+| `--type [url\|text\|file\|youtube]` | 覆盖自动分类 |
+| `--title TEXT` | 文本与上传文件来源的自定义标题 |
+| `--mime-type MIME` | 文件上传的 Content-Type，覆盖扩展名推断 |
+| `--request-timeout, --timeout SECONDS` | 单次 HTTP 请求超时，库默认 30 秒；`--timeout` 是兼容别名 |
+| `--follow-symlinks` | 允许上传符号链接指向的真实文件 |
+| `--allow-internal` | 允许 URL 指向内网主机（仅用于本地测试） |
+| `--fallback-fetch` | 网页抓取失败时改用静态文本恢复 |
+| `--cleanup-on-failure` | 恢复失败后清理可归因的残留来源行 |
+| `--json` | 机器可读输出 |
+
+### 示例
+
+```bash
+# 网页
+notebooklm source add "https://en.wikipedia.org/wiki/Climate_change"
+
+# YouTube
+notebooklm source add "https://www.youtube.com/watch?v=VIDEO_ID"
+
+# 本地文件，自定义标题
+notebooklm source add ./textbook-chapter.pdf --title "第 3 章"
+
+# 从 stdin 写入文本，显式指定类型与标题
+cat notes.md | notebooklm source add - --type text --title "会议笔记"
+
+# 无扩展名或命名错误的文件，覆盖 MIME 推断
+notebooklm source add ./report.bin --type file --mime-type application/pdf
+
+# 慢速网页或大文件，放宽单次请求超时
+notebooklm source add "https://example.com/long-report" --timeout 90
+```
+
+### 安全边界
+
+文件上传默认拒绝符号链接。传入的路径或任意祖先目录是符号链接时，`source add` 会拒绝上传，避免工作区链接把目标文件（例如 `~/Downloads/foo.pdf -> /etc/passwd`）悄悄带出。显式传入 `--follow-symlinks` 才会解析并上传真实目标；显式 `--type file` 也不会绕过该检查。
+
+URL 来源默认拒绝内部主机（`localhost`、回环地址、私有网段与链路本地地址），防止 CLI 被当作 SSRF 跳板。只有刻意进行本地 NotebookLM 测试时才使用 `--allow-internal`；即便如此，非 HTTP(S) 协议仍然会被拒绝。
+
+<Callout type="info" title="URL 恢复是可选项">
+`--fallback-fetch` 会在网页抓取失败时把页面恢复为静态文本，通常需要安装 `impersonate` 与 `markdown` 附加依赖。`--cleanup-on-failure` 只清理能够明确归因到本次失败添加的来源行。
+</Callout>
+
+## 查看与读取来源
+
+```bash
+# 列出最近 20 条来源，关闭截断
+notebooklm source list --limit 20 --no-truncate
+
+# 只看某个标签下的来源
+notebooklm source list --label Papers
+
+# 按处理状态过滤
+notebooklm source list --status ready
+
+# 单条来源的元数据
+notebooklm source get src123 --json
+
+# 全文（NotebookLM 实际用于回答的索引内容）
+notebooklm source fulltext src123
+
+# 导出为 Markdown 文件
+notebooklm source fulltext src123 -f markdown -o out.md
+
+# AI 生成的摘要与关键词
+notebooklm source guide src123
+```
+
+`source fulltext` 的 `-f markdown` 需要 `markdown` 附加包：`pip install "notebooklm-py[markdown]"`。写入文件时，默认对已存在的路径自动重命名（`FILE` 变为 `FILE (2)` 等）；`--force` 才会覆盖，`--no-clobber` 则在路径存在时直接失败。
+
+`source list --status` 接受 `ready`、`processing`、`error`、`preparing`、`unknown`。过滤在抓取阶段完成，因此 `--json` 中的 `count` 始终与实际展示的行一致，并且可以与 `--label` 组合。
+
+### 全文检索
+
+`source search <query>` 在笔记本所有来源的索引片段中检索，并按全局相关度排序（越小越相关）。重复传入 `-s/--source ID` 可限定来源，完整 ID 与唯一前缀都接受；`--limit` 在全局排序之后生效。
+
+```bash
+notebooklm source search "revenue growth" --limit 5
+notebooklm source search "revenue growth" -s src_abc -s src_def --json
+```
+
+`--json` 直接输出结果数组：
+
+```json
+[
+  {
+    "source_id": "source-uuid",
+    "text": "The matching passage text...",
+    "rank": 1,
+    "start": 14202,
+    "end": 14733
+  }
+]
+```
+
+后端没有可用的片段区间时，`start` 与 `end` 为 `null`。
+
+## 等待处理完成
+
+`source add` 注册来源后，处理可能是异步的。`source wait` 轮询直到来源就绪或失败：
+
+```bash
+notebooklm source wait src123 --timeout 300 --interval 5
+```
+
+默认超时为 120 秒、轮询间隔 1 秒。退出码约定：
+
+- `0`：来源已就绪。
+- `1`：来源缺失或处理失败。
+- `2`：等待超时。
+
+在 agent 工作流中，可以在 `source add` 返回后把 `source wait` 放进子代理，让主对话继续执行。`source add-drive-file` 与 `source add-book` 本身支持 `--wait`，可在添加时直接等待处理完成。
+
+### 失败后残留的来源行
+
+文件添加在来源行注册**之后**失败时，该行会被有意保留：它是发生过的证据，并且仍占用笔记本的来源配额。这一行通常停在 `preparing` 而不是 `error`，因此按 `error` 查询会一无所获。核对方式：
+
+```bash
+notebooklm source list --status preparing
+notebooklm source delete <id>
+```
+
+真正处于上传中的行也会显示 `preparing`，所以单次过滤无法区分“已废弃”和“进行中”。间隔一分钟重复执行，只处理持续存在的行；没有任何自动删除。若失败发生在你自己的进程中，异常对象会通过 `getattr(exc, "source_id", None)` 携带保留行的 ID。
+
+## Google Drive 来源
+
+### 原生文档：按引用导入
+
+```bash
+# 默认按 Google Docs 导入
+notebooklm source add-drive 1AbcD...XyZ "Project Brief"
+
+# Google Slides
+notebooklm source add-drive 1AbcD...XyZ "Quarterly Deck" --mime-type google-slides
+
+# Drive 中的 PDF
+notebooklm source add-drive 1AbcD...XyZ "Whitepaper" --mime-type pdf --json
+```
+
+`--mime-type` 取值为 `google-doc`、`google-slides`、`google-sheets`、`pdf`，默认 `google-doc`。原生 Drive 导入只会按引用读取 Google 原生文档与 PDF；`<title>` 会被 NotebookLM 忽略，后端会根据实时 Drive 元数据重新生成显示标题。需要固定标题时，添加后再执行 `source rename <id> "<title>"`。
+
+### 仅上传文件：服务端下载再上传
+
+`epub`、`docx`、`pptx`、`txt`、`md`、`rtf`、`odt`、`csv`、`tsv` 等仅上传类型无法按引用导入。`source add-drive-file` 会使用当前会话在服务端下载文件，再走可续传上传路径，无需先下载到本地；Drive 中的 PDF 两种方式都可以。
+
+```bash
+notebooklm source add-drive-file 1AbcD...XyZ
+notebooklm source add-drive-file 1AbcD...XyZ --title "Meeting Notes" --wait
+```
+
+### Drive 状态字段
+
+`source list --json` 与 `source get --json` 的每一行都包含三个 Drive 相关字段：
+
+| 字段 | 含义 |
+| --- | --- |
+| `drive_document_id` | Drive 文件 ID。Drive 来源没有 `url`，这是把它关联回原文件的唯一字段，`source add-drive` 也用它保持幂等 |
+| `drive_status` | Drive 侧健康状态：`inaccessible`、`syncing`、`active`、`deleted`、`gen_ai_access_denied`，或无法映射的 `unknown`。`null` 表示该行没有做出任何 Drive 健康声明，与 `"unknown"` 不同 |
+| `is_drive_degraded` | 仅当后端明确报告非健康状态时为 `true`。`false` 表示“没有报告降级”，对非 Drive 来源、`active` 以及无法识别的状态同样为 `false`，并不代表文件确认存在 |
+
+三个键在**所有**行上都存在（非 Drive 来源为 `null`/`false`），因此过滤时不需要 `// empty` 兜底：
+
+```bash
+notebooklm source list --json | jq '.sources[] | select(.drive_status == "deleted")'
+```
+
+判断一行是否为 Drive 来源时，`drive_document_id` 与 `drive_status` 来自结构上独立的部分，**任意一个非空**都说明是 Drive 来源，不能只看其中一个。常见情况是有 ID 但没有健康声明（`{"drive_document_id": "1oAk...", "drive_status": null}`），只按 `drive_status != null` 过滤会漏掉大多数 Drive 来源。
+
+### ingestion 状态与 Drive 状态是两个轴
+
+`status` 表示 NotebookLM 自己的导入进度，即使 Drive 文件后来被删除或取消共享，它也会保持为 `ready`。因此可能出现 `"status": "ready"` 而 `"drive_status": "deleted"` 的组合，此时基于该来源的回答可能已经过时。
+
+人类可读输出不会额外增加列：
+
+- `source list` 仅在 `is_drive_degraded` 为真时，把 Drive 结论追加到 Status 单元格，例如 `ready (drive: deleted)`；`unknown` 不会被标记，因为协议漂移本身不构成降级证据。
+- `source get` 会在字段存在时增加 `Drive File ID:` 与 `Drive Status:` 两行。
+
+<Callout type="warn" title="跨接口的键名差异">
+CLI 的 `drive_status` 是**字符串标签**，与既有的 `status`（标签）/`status_id`（代码）配对一致；MCP 与 REST 则用 `drive_status` 表示原始代码、`drive_status_label` 表示标签。因此 `select(.drive_status == "deleted")` 只适用于 CLI，在 MCP/REST 中该键存放的是整数。
+</Callout>
+
+### Google Play Books
+
+`source books` 列出 Play Books 图书馆，每行包含卷 `content id`、标题、作者以及是否允许添加（出版社可以选择退出内容导出）。`source add-book <content-id>` 添加一本；不可导出的标题会被直接拒绝，导入后来源类型为 `expert_intelligence`，可以像其他来源一样对话。该功能仅限美国、18 岁以上，Web 与 Android 后端均支持。
+
+```bash
+notebooklm source books
+notebooklm source add-book QhsZEAAAQBAJ -n nb_123 --wait
+```
+
+## 维护来源
+
+### 检查新鲜度与刷新
+
+`source stale` 判断 URL/Drive 来源是否需要刷新。默认遵循标准退出码约定：检查完成即返回 `0`，出错返回 `1`，新鲜度结论需要读取 JSON 的 `stale`/`fresh` 字段（或标准输出文本）。传入 `--exit-on-stale` 可恢复旧的取反谓词语义（`0` 表示过期，`1` 表示新鲜），便于 shell 写法：
+
+```bash
+# 兼容写法
+if notebooklm source stale --exit-on-stale src_abc; then
+  notebooklm source refresh src_abc
+fi
+
+# 推荐：按 JSON 字段分支
+if [[ "$(notebooklm source stale src_abc --json | jq -r .stale)" == "true" ]]; then
+  notebooklm source refresh src_abc
+fi
+```
+
+`source refresh <id>` 触发刷新；刷新被服务端拒绝时会以退出码 `1` 并附带原因。
+
+### 批量清理
+
+`source clean` 批量移除重复、错误以及访问被阻止的来源。先预览候选集合，再执行：
+
+```bash
+notebooklm source clean --dry-run
+notebooklm source clean -y --json
+```
+
+### 重命名与删除
+
+```bash
+notebooklm source rename src123 "New Name"
+notebooklm source delete src123 -y
+notebooklm source delete-by-title "My Source"
+```
+
+`source delete` 只接受完整来源 ID 或唯一前缀；按精确标题删除请使用 `source delete-by-title`。`source get`、`artifact get`、`note get` 在 ID 解析不到时会以退出码 `1` 退出，而不是打印一行“not found”。
+
+## 批量添加、追加与复制
+
+`source add-async` 用一次非阻塞的 `AddSourcesAsync` 调用提交多个 URL，立即打印排队的 ID：
+
+```bash
+notebooklm source add-async https://a.example https://b.example
+```
+
+URL 与 `source add` 经过相同的协议与 SSRF 检查；`--json` 输出 `{notebook_id, sources, count, requested}`。它不会等待处理完成，就绪状态请用 `source wait` 或 `source list` 查询。
+
+```bash
+# 在来源末尾就地追加文本
+notebooklm source append src123 "Addendum..."
+
+# 把来源复制到另一个笔记本，打印 original -> copy 对
+notebooklm source copy src1 src2 --to 1a2b3c
+```
+
+`source copy` 部分成功时会在 `--json` 的 `not_copied` 中列出未复制的 ID，并以退出码 `1` 结束。
+
+## 配额与去重建议
+
+每个笔记本的来源数量取决于 Google 账户等级。消费者方案中，Standard（免费）为 50 个、Plus 为 100 个、Pro 为 300 个、Ultra 20TB 为 500 个、Ultra 30TB 为 600 个。达到上限时应拆分到多个笔记本，而不是反复重试同一个添加请求。
+
+推荐做法：
+
+- **先查后加。** 使用 `source list --json` 对照标题或 URL，避免重复添加同一文档。
+- **利用研究的 URL 去重。** `research import` 与 `source add-research --import-all` 会按 URL 与导入前快照比对，已存在的来源报告为 `already_present`；研究报告中无 URL 的行会被重复导入，这是已知限制。
+- **定期清理。** `source clean --dry-run` 预览重复与错误来源，确认后加 `-y` 执行。
+- **用标签分组。** 来源标签（label）可以把同一笔记本内的来源按主题分桶，并支持 `source list --label` 过滤，减少无关来源对检索的干扰。
+- **失败行要核对。** 失败添加留下的 `preparing` 行仍占配额，确认卡住后用 `source delete` 移除。

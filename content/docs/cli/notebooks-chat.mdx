@@ -1,0 +1,317 @@
+---
+title: 笔记本与问答
+description: notebook 的 list/use/create/copy/delete/rename/summary，以及 ask、configure、history、suggest-prompts、suggest-next-steps 的完整用法。
+---
+
+本页覆盖笔记本生命周期与对话相关命令。所有接受 `-n/--notebook` 的命令都按同一顺序解析目标：`-n/--notebook` > `NOTEBOOKLM_NOTEBOOK` 环境变量 > `notebooklm use` 的活动上下文 > 报错。
+
+## 笔记本命令
+
+| 命令 | 说明 | 示例 |
+|------|------|------|
+| `list` | 列出所有笔记本 | `notebooklm list` |
+| `list --json` | 输出 JSON | `notebooklm list --json` |
+| `list --limit N` | 最多显示 N 个（默认不限制） | `notebooklm list --limit 10` |
+| `list --no-truncate` | 不截断 Title 列 | `notebooklm list --no-truncate` |
+| `use <id>` | 设置活动笔记本，默认校验其存在 | `notebooklm use abc123` |
+| `use <id> --force` | 跳过存在性校验（离线/调试） | `notebooklm use abc123 --force` |
+| `use <id> --json` | 输出 `{active_notebook_id, success, verified, notebook}` | `notebooklm use abc --json` |
+| `create <title>` | 创建笔记本，不改变活动上下文 | `notebooklm create "Research"` |
+| `create <title> --use` | 创建并设为活动上下文 | `notebooklm create "Research" --use` |
+| `copy <title>` | 复制当前笔记本，含来源与 Studio 产物 | `notebooklm copy "Research — Copy"` |
+| `copy <title> -n <id>` | 复制指定笔记本，支持部分 ID | `notebooklm copy "Copy" -n abc123` |
+| `delete -n <id>` | 删除笔记本；省略 `-n` 时使用当前笔记本 | `notebooklm delete -n abc123` |
+| `delete -n <id> -y` | 跳过确认 | `notebooklm delete -n abc123 -y` |
+| `rename <title>` | 重命名当前笔记本 | `notebooklm rename "New Title"` |
+| `summary` | 获取 AI 摘要 | `notebooklm summary` |
+| `summary --topics` | 附带建议主题 | `notebooklm summary --topics` |
+
+### list
+
+```bash
+notebooklm list
+notebooklm list --json
+notebooklm list --limit 10 --no-truncate
+```
+
+文本表格列为 ID、Title、Access、Created。`Access` 表示调用者在该笔记本中的实际角色（Owner / Editor / Viewer），不是所有者字段。`--json` 输出 `notebooks` 数组，每项包含 `id`、`title`、`is_owner`、`role`、`created_at` 及查看状态字段。
+
+### use
+
+```bash
+notebooklm use abc123
+notebooklm use abc            # 前缀匹配 abc123...
+notebooklm use abc --force
+notebooklm use abc --json
+```
+
+默认要求笔记本在服务端存在；拼写错误或后端不可达会以非零退出并且不改写已保存的上下文。`--force` 跳过校验，适合离线或调试。
+
+`--json` 的 `verified: false` 表示走的是 `--force` 分支。凭据过期时命令走统一的“未登录”处理器；`--json` 下得到 `{"error": true, "code": "AUTH_REQUIRED", ...}` 信封。
+
+### create
+
+```bash
+notebooklm create "Research"
+notebooklm create "Research" --use
+notebooklm create "Research" -u --json
+```
+
+创建默认不改变活动上下文。`--use` 或 `-u` 会把新笔记本设为当前上下文，后续 `source add` 等命令即可直接使用。`--json` 输出 `notebook` 对象；带 `--use` 时额外在顶层给出 `active_notebook_id`。
+
+### copy
+
+```bash
+notebooklm copy "Research — Copy"
+notebooklm copy "Research — Copy" -n abc123 --use
+notebooklm copy "Research — Copy" -n abc123 --json
+```
+
+复制包含来源与 Studio 产物。`-n/--notebook` 支持部分 ID。`--use` 或 `-u` 让副本成为活动上下文。`--json` 输出 `{source_notebook_id, notebook}`，带 `--use` 时再附加 `active_notebook_id`。
+
+如果响应在服务端已提交后丢失，复制不会被自动重试——因为它可能已经成功，重试会制造重复副本。
+
+### delete
+
+```bash
+notebooklm delete -n abc123
+notebooklm delete -n abc123 -y
+notebooklm delete -n abc123 -y --json
+```
+
+删除当前活动笔记本时会同时清除上下文。`--json` 输出 `{notebook_id, success}`；删除的是活动笔记本时额外包含 `context_cleared: true`。
+
+JSON 模式要求显式 `-y/--yes`，不会弹出交互确认，以免提示文本污染 stdout。缺少 `-y` 时返回 `VALIDATION_ERROR` 并以 `1` 退出。
+
+### rename
+
+```bash
+notebooklm rename "New Title"
+notebooklm rename "New Title" -n abc123 --json
+```
+
+`-n` 支持部分 ID。`--json` 输出 `{notebook_id, title, success}`。
+
+### summary
+
+```bash
+notebooklm summary
+notebooklm summary --topics
+notebooklm summary --json
+```
+
+返回 AI 生成的笔记本摘要。`--topics` 附带建议主题。JSON 模式默认只包含 `notebook_id` 与 `summary`；加 `--topics` 时再包含 `suggested_topics` 数组。
+
+## ask
+
+向笔记本提问。默认会自动续接最近一次对话，答案中包含 `[1]`、`[2]` 形式的内联引用。
+
+```bash
+notebooklm ask [QUESTION] [OPTIONS]
+```
+
+| 选项 | 说明 |
+|------|------|
+| `QUESTION` | 问题文本；使用 `-` 从 stdin 读取 |
+| `--prompt-file PATH` | 从文件读取问题；`-` 表示 stdin；与位置参数互斥 |
+| `-n, --notebook ID` | 目标笔记本 |
+| `-c, --conversation-id ID` | 继续指定对话 |
+| `--new` | **破坏性**：删除当前服务端对话后重新开始 |
+| `-y, --yes` | 跳过 `--new` 的删除确认；`--json` 隐含 `--yes` |
+| `-s, --source ID` | 限定来源，可重复 |
+| `--json` | 输出结构化答案与来源引用 |
+| `--save-as-note` | 把回答保存为笔记；有引用时保留可悬停的引用链接 |
+| `-t, --note-title TEXT` | 与 `--save-as-note` 配合，自定义笔记标题 |
+| `--request-timeout N` | 单次 HTTP 请求/读取超时秒数；`--timeout` 是兼容别名，最小为 1 |
+
+```bash
+notebooklm ask "What is this about?"
+notebooklm ask "Summarize" -s src1 -s src2
+notebooklm ask -c conv_abc "Continue this one"
+notebooklm ask --new -y "Start fresh"
+notebooklm ask "Explain X" --json
+notebooklm ask "Explain X" --save-as-note --note-title "Key Points"
+notebooklm ask "Long question" --request-timeout 120
+```
+
+从 stdin 或文件读取：
+
+```bash
+echo "what is X?" | notebooklm ask -
+notebooklm ask --prompt-file q.txt
+cat q.txt | notebooklm ask --prompt-file -
+```
+
+`--new` 与 `-c/--conversation-id` 互斥：前者删除并重开，后者续接指定对话。在 `--json` 下该冲突会输出 `VALIDATION_ERROR` 信封并以 `1` 退出；文本模式下保持 Click 的用法提示。
+
+`--new` 的删除不可恢复。确认提示会显示对话的短 ID；`--json` 自动视为 `--yes`，避免脚本等待 stdin。删除发生在来源 ID 解析之后，因此错误的 `-s` 引用不会先毁掉现有对话。
+
+`--save-as-note` 是次要写入：即使保存失败，问答结果仍然保留。JSON 信封会把保存结果合并进来（`note`、`note_save_error`，以及失败时的提交状态字段）。
+
+## configure
+
+配置聊天模式、人物设定与回答长度。
+
+```bash
+notebooklm configure [OPTIONS]
+```
+
+| 选项 | 取值 | 说明 |
+|------|------|------|
+| `--mode` | `default`、`learning-guide`、`concise`、`detailed` | 预定义聊天模式 |
+| `--persona TEXT` | 最长 10,000 字符 | 自定义人物设定提示 |
+| `--response-length` | `default`、`longer`、`shorter` | 回答详细程度 |
+| `--json` | - | 输出结构化结果 |
+
+```bash
+notebooklm configure --mode learning-guide
+notebooklm configure --persona "Act as a tutor"
+notebooklm configure --persona "Act as a chemistry tutor" --response-length longer
+notebooklm configure --mode concise --json
+```
+
+合并语义：
+
+- 只设置 `--persona` 或 `--response-length` 中的一个时，会与当前设置**合并**，未提供的字段保持不变。
+- 完全不带的 `configure` 会把所有自定义聊天设置重置为默认值。
+- `--mode` 预设不能与 `--persona` / `--response-length` 组合。
+
+`--mode` 的 JSON 信封为 `{notebook_id, mode, configured}`；人物设定/长度分支为 `{notebook_id, mode: null, goal, persona, response_length, configured}`，其中 `goal` 是稳定的枚举小写名。
+
+## history
+
+查看最近对话的问答历史，或将其保存为笔记。
+
+```bash
+notebooklm history [OPTIONS]
+```
+
+| 选项 | 说明 | 默认值 |
+|------|------|--------|
+| `-n, --notebook ID` | 目标笔记本 | 活动上下文 |
+| `-l, --limit N` | 最多获取的问答轮数 | `100` |
+| `--clear` | 清除本地对话缓存 | - |
+| `--save` | 把历史保存为笔记 | - |
+| `-t, --note-title TEXT` | 保存时的笔记标题 | `Chat History` |
+| `--json` | 输出 JSON | - |
+| `--show-all` | 显示完整问答内容，而非预览 | - |
+| `--no-truncate` | 取消表格视图对 Question/Answer 的 50 字符上限 | - |
+
+```bash
+notebooklm history
+notebooklm history -l 5
+notebooklm history --json
+notebooklm history --clear
+notebooklm history --save
+notebooklm history --save -t "Summary"
+notebooklm history --show-all
+notebooklm history --no-truncate
+```
+
+默认表格把问题和答案各截断到 50 字符；`--no-truncate` 同时取消列宽限制与单元格截断，`--show-all` 则改为逐条完整打印。
+
+`--json` 的通用信封为：
+
+```json
+{
+  "notebook_id": "nb_...",
+  "conversation_id": "conv_...",
+  "count": 3,
+  "qa_pairs": [
+    {"turn": 1, "question": "...", "answer": "..."}
+  ]
+}
+```
+
+`--save` 会在该信封上合并 `note: {id, title}`。`--clear --json` 输出 `{cleared, count}`。
+
+## suggest-prompts
+
+获取 AI 建议的提示词。每条建议包含标题和一条可直接传给 `ask` 的指令。
+
+```bash
+notebooklm suggest-prompts [OPTIONS]
+```
+
+| 选项 | 说明 | 默认值 |
+|------|------|--------|
+| `-n, --notebook ID` | 目标笔记本 | 活动上下文 |
+| `--mode N` | 选择建议面向的 Studio 界面（1–10） | `4` |
+| `--query TEXT` | 用自由文本引导建议方向 | - |
+| `-s, --source ID` | 限定来源，可重复；默认全部来源 | - |
+| `--json` | 输出 `{notebook_id, suggestions, count}` | - |
+
+`--mode` 取值：
+
+| 值 | 面向界面 |
+|---:|----------|
+| 1 | 音频深挖（audio deep-dive） |
+| 2 | 音频简报（audio brief） |
+| 3 | 视频讲解（video explainer） |
+| 4 | 聊天问题（chat questions，默认） |
+| 5 | 音频评论（audio critique） |
+| 6 | 音频辩论（audio debate） |
+| 8 | 测验（quiz） |
+| 9 | 闪卡（flashcards） |
+| 10 | 短视频（video short） |
+
+超出 1–10 会在任何笔记本/来源解析之前直接以 `1` 退出，并返回 `VALIDATION_ERROR`。
+
+```bash
+notebooklm suggest-prompts
+notebooklm suggest-prompts --mode 8
+notebooklm suggest-prompts --query "key risks"
+notebooklm suggest-prompts -s src1 -s src2 --json
+```
+
+JSON 中每条建议为 `{title, prompt}`。
+
+## suggest-next-steps
+
+获取基于来源的后续**问题**——即聊天回答下方显示的追问建议，无需已有对话。
+
+```bash
+notebooklm suggest-next-steps [OPTIONS]
+```
+
+| 选项 | 说明 |
+|------|------|
+| `-n, --notebook ID` | 目标笔记本 |
+| `-s, --source ID` | 限定来源，可重复；默认全部来源 |
+| `--json` | 输出 `{notebook_id, suggestions: [{question, type_code}], count}` |
+
+```bash
+notebooklm suggest-next-steps
+notebooklm suggest-next-steps -s src1
+notebooklm suggest-next-steps --json
+```
+
+与 `suggest-prompts` 的区别：`suggest-prompts` 生成的是面向某个 Studio 界面的“操作指令”，`suggest-next-steps` 生成的是可直接传给 `ask` 的后续问题。
+
+## 脚本示例
+
+把建议问题直接变成问答：
+
+```bash
+notebooklm suggest-next-steps --json \
+  | jq -r '.suggestions[].question' \
+  | while IFS= read -r q; do
+      notebooklm ask "$q" --json
+    done
+```
+
+只保留带引用的回答：
+
+```bash
+notebooklm ask "Summarize the methodology" --json \
+  | jq '{answer, references}'
+```
+
+把历史导出为 Markdown 笔记：
+
+```bash
+notebooklm history --save -t "Conversation Log" --json \
+  | jq -r '.note.id'
+```
+
+更多产物与下载命令见[生成、产物与下载](/docs/cli/generation)；来源、标签与研究见[来源、标签、集合与研究](/docs/cli/sources)。

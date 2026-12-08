@@ -1,0 +1,298 @@
+---
+title: 笔记、分享与元数据
+description: note 增删改查、share 权限管理、metadata 导出、artifact export，以及面向脚本的 jq 示例。
+---
+
+本页覆盖笔记本内的笔记、共享设置与元数据导出。产物的生成与下载不在这里重复，详见[生成、产物与下载](/docs/cli/generation)；skill、MCP、agent 指令等面向 Agent 的命令见[会话与认证](/docs/cli/session)。
+
+所有 `note` 与 `share` 子命令都接受 `-n/--notebook ID`，解析顺序为 `-n` > `NOTEBOOKLM_NOTEBOOK` > 活动上下文。`note` 子命令还支持 `--json`。
+
+## note
+
+笔记对应 Web UI 中的“Notes”面板。Mind Map 在底层 API 中也以笔记形式出现，但会被 `note list` 过滤掉；请使用 `artifact list --type mind-map` 查看它们。
+
+| 子命令 | 参数 | 选项 | 示例 |
+|--------|------|------|------|
+| `list` | - | `--json` | `note list --json` |
+| `create` | `[CONTENT]`（或用 `-` 读 stdin） | `--content TEXT`、`-t/--title TEXT`、`--json` | `cat notes.md \| note create -` |
+| `get` | `NOTE_ID` | `--json` | `note get note123` |
+| `save` | `NOTE_ID` | `--title TEXT`、`--content TEXT`、`--json` | `note save note123 --title "Updated"` |
+| `rename` | `NOTE_ID NEW_TITLE` | `--json` | `note rename note123 "Title"` |
+| `delete` | `NOTE_ID` | `-y/--yes`、`--json` | `note delete note123 -y` |
+
+### list
+
+```bash
+notebooklm note list
+notebooklm note list --json
+notebooklm note list -n nb123
+```
+
+JSON 信封包含 `notebook_id` 与 `notes` 数组。每项包含 `id`、`title`（无标题时为 `Untitled`）与最多 100 字符的 `preview`。
+
+### create
+
+```bash
+notebooklm note create
+notebooklm note create "Quick thought" -t "Idea: research follow-up"
+cat draft.md | notebooklm note create -
+cat draft.md | notebooklm note create --content -
+```
+
+| 选项 | 说明 | 默认值 |
+|------|------|--------|
+| `--content TEXT` | 笔记内容；`-` 表示 stdin；与位置参数互斥 | - |
+| `-t, --title TEXT` | 笔记标题 | `New Note` |
+
+位置参数与 `--content` 同时提供会报错（`UsageError`），避免静默的优先级覆盖。`--content ""` 仍然有效，会被视为显式空内容。
+
+JSON 输出：
+
+```json
+{"id": "note_...", "notebook_id": "nb_...", "title": "Idea", "created": true}
+```
+
+### get
+
+```bash
+notebooklm note get note123
+notebooklm note get note123 --json
+```
+
+返回单条笔记的完整内容。目标不存在时以 `1` 退出；`--json` 下的错误码为 `NOT_FOUND`。这是 0.8.0 起的行为变化：旧版本会以 `0` 退出并打印“not found”。
+
+### save
+
+```bash
+notebooklm note save note123 --title "Updated title"
+notebooklm note save note123 --content "New body"
+notebooklm note save note123 --title "Updated" --content "New body" --json
+```
+
+只有传入的字段会被修改；`--title` 与 `--content` 至少提供一个。两者都不提供时不会发起网络请求，JSON 返回 `{id, notebook_id, saved: false, error: "Provide --title and/or --content"}`。
+
+`NOTE_ID` 可以是完整 UUID 或唯一前缀。`note save` 与 `note rename` 在 Python API 中都映射到 `notes.update`。
+
+### rename
+
+```bash
+notebooklm note rename note123 "Renamed"
+notebooklm note rename note123 "Renamed" --json
+```
+
+只改标题，不触碰正文。
+
+### delete
+
+```bash
+notebooklm note delete note123
+notebooklm note delete note123 -y
+notebooklm note delete note123 -y --json
+```
+
+`-y/--yes` 跳过确认。与其他破坏性命令一样，JSON 模式应显式传入 `-y`，避免交互提示污染 stdout。
+
+## share
+
+管理笔记本的公开链接与用户权限。
+
+### status
+
+```bash
+notebooklm share status
+notebooklm share status -n nb123 --json
+```
+
+显示当前共享状态与已共享用户。
+
+### public
+
+```bash
+notebooklm share public --enable
+notebooklm share public --disable
+notebooklm share public --json
+```
+
+| 选项 | 说明 | 默认值 |
+|------|------|--------|
+| `--enable / --disable` | 开启或关闭“任何拿到链接的人可查看” | `--enable` |
+
+不写开关时默认启用公开链接。
+
+### view-level
+
+```bash
+notebooklm share view-level full
+notebooklm share view-level chat
+notebooklm share view-level full --json
+```
+
+| 级别 | 查看者可见内容 |
+|------|----------------|
+| `full` | 聊天、来源与笔记 |
+| `chat` | 仅聊天界面 |
+
+### add
+
+```bash
+notebooklm share add user@example.com
+notebooklm share add user@example.com --permission editor
+notebooklm share add user@example.com -p viewer
+notebooklm share add user@example.com -m "Check this out!"
+notebooklm share add user@example.com --no-notify
+notebooklm share add user@example.com --json
+```
+
+| 选项 | 说明 | 默认值 |
+|------|------|--------|
+| `--permission`, `-p` | `viewer` 或 `editor` | `viewer` |
+| `--message`, `-m` | 附带的欢迎消息 | 空 |
+| `--no-notify` | 不发送邮件通知 | 关闭 |
+
+默认会向被共享者发送邮件通知。
+
+### update
+
+```bash
+notebooklm share update user@example.com --permission editor
+notebooklm share update user@example.com -p viewer
+```
+
+| 选项 | 说明 |
+|------|------|
+| `--permission`, `-p` | **必填**；`viewer` 或 `editor` |
+
+只修改已有访问者的权限级别。
+
+### remove
+
+```bash
+notebooklm share remove user@example.com
+notebooklm share remove user@example.com -y
+notebooklm share remove user@example.com -y --json
+```
+
+`-y/--yes` 跳过确认。
+
+### 权限级别
+
+| 级别 | 访问能力 |
+|------|----------|
+| `viewer` | 只读（默认） |
+| `editor` | 可编辑笔记本内容 |
+
+## metadata
+
+导出笔记本元数据与简化来源列表。
+
+```bash
+notebooklm metadata [OPTIONS]
+```
+
+| 选项 | 说明 |
+|------|------|
+| `-n, --notebook ID` | 指定笔记本；省略时使用当前上下文，支持部分 ID |
+| `--json` | 输出 JSON |
+
+```bash
+notebooklm metadata
+notebooklm metadata -n abc123
+notebooklm metadata -n abc123 --json
+```
+
+文本输出包含笔记本标题、ID、创建时间、访问角色，以及按序号排列的来源列表（类型、标题、URL）。JSON 输出包含 `id`、`title`、`created_at`、`is_owner` 与简化的 `sources` 数组。
+
+`metadata` 适合做资产清点：它比 `list --json` 多出来源明细，又比 `source list --json` 更关注笔记本本身。
+
+## artifact export
+
+把报告或数据表导出到 Google Docs / Sheets。完整产物管理见[生成、产物与下载](/docs/cli/generation#artifact)。
+
+```bash
+notebooklm artifact export ARTIFACT_ID --title TEXT [OPTIONS]
+```
+
+| 选项 | 说明 | 默认值 |
+|------|------|--------|
+| `--title TEXT` | 导出文档的标题，**必填** | - |
+| `--type [docs\|sheets]` | 导出目标类型 | `docs` |
+| `--json` | 输出 JSON | - |
+| `-n, --notebook ID` | 目标笔记本 | 活动上下文 |
+
+```bash
+notebooklm artifact export art123 --title "Climate briefing" --type docs
+notebooklm artifact export art123 --title "Raw Data" --type sheets --json
+```
+
+## 批量与脚本示例
+
+### 导出笔记本清单
+
+```bash
+notebooklm list --json \
+  | jq -r '.notebooks[] | [.id, .title, .role] | @tsv'
+```
+
+### 为每个笔记本导出来源清单
+
+```bash
+notebooklm list --json \
+  | jq -r '.notebooks[].id' \
+  | while read -r nb; do
+      notebooklm metadata -n "$nb" --json > "meta-$nb.json"
+    done
+```
+
+### 列出笔记并提取 ID
+
+```bash
+notebooklm note list --json \
+  | jq -r '.notes[] | [.id, .title] | @tsv'
+```
+
+### 把长文本写入新笔记
+
+```bash
+notebooklm note create --content "$(cat report.md)" -t "Report Draft"
+```
+
+### 批量删除指定标题的笔记
+
+```bash
+notebooklm note list --json \
+  | jq -r '.notes[] | select(.title | test("^Draft")) | .id' \
+  | while read -r id; do
+      notebooklm note delete "$id" -y
+    done
+```
+
+### 检查共享状态
+
+```bash
+notebooklm share status -n nb123 --json
+```
+
+### 导出最新报告并记录 ID
+
+```bash
+artifact_id=$(notebooklm artifact list --type report --json \
+  | jq -r '.artifacts | sort_by(.created_at) | last | .id')
+notebooklm artifact export "$artifact_id" --title "Latest Report" --type docs --json \
+  | jq -r '.url // .document_id // .'
+```
+
+最后一行只用于展示结果；不同后端的导出响应字段可能不同，脚本应以 `--json` 的 `code` 与退出码作为成功判据，而不是依赖某个具体字段。
+
+## 相关命令
+
+| 需求 | 命令 | 参考 |
+|------|------|------|
+| 设置活动笔记本 | `notebooklm use <id>` | [笔记本与问答](/docs/cli/notebooks-chat) |
+| 把问答保存为笔记 | `notebooklm ask --save-as-note` | [笔记本与问答](/docs/cli/notebooks-chat#ask) |
+| 把对话历史保存为笔记 | `notebooklm history --save` | [笔记本与问答](/docs/cli/notebooks-chat#history) |
+| 下载产物到本地 | `notebooklm download <type>` | [生成、产物与下载](/docs/cli/generation#download) |
+| 安装 Agent skill | `notebooklm skill install` | [会话与认证](/docs/cli/session#skill) |
+| 配置 MCP 客户端 | `notebooklm mcp install <client>` | [会话与认证](/docs/cli/session#mcp-install) |
+| 打印 Agent 指令 | `notebooklm agent show codex` | [会话与认证](/docs/cli/session#agent-show) |
+
+认证、profile 与配置路径的完整说明见[配置说明](/docs/configuration)。

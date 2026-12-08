@@ -1,0 +1,450 @@
+---
+title: 生成、产物与下载
+description: generate 全部类型与统一轮询参数、artifact 管理、poll 与 wait 的区别、download 全部类型与格式选择。
+---
+
+本页覆盖 Studio 内容的生成、产物管理与本地下载。生成命令构造的请求变体与 MCP、REST 共用同一套领域校验；CLI 自己负责参数拼写、进度提示、文本/JSON 渲染与退出码。
+
+## 统一轮询参数
+
+除同步的 `mind-map --kind note-backed` 外，所有生成命令共享以下参数：
+
+| 参数 | 说明 | 默认值 |
+|------|------|--------|
+| `-n, --notebook ID` | 目标笔记本 | 活动上下文 |
+| `-s, --source ID` | 限定来源，可重复 | 全部来源 |
+| `--json` | 输出 `task_id` 与 `status` | - |
+| `--wait / --no-wait` | 是否阻塞到完成 | `--no-wait` |
+| `--timeout SECONDS` | `--wait` 的总预算 | 按类型不同 |
+| `--interval SECONDS` | 轮询间隔 | `2` |
+| `--retry N` | 遇到限流时按指数退避重试 | - |
+| `--prompt-file PATH` | 从文件读取描述；`-` 表示 stdin；与位置参数互斥 | - |
+
+各类型的 `--timeout` 默认值：
+
+| 类型 | 默认超时 |
+|------|---------:|
+| `audio` | 1200 秒 |
+| `video` | 1800 秒；`--format cinematic` 为 3600 秒 |
+| `cinematic-video` | 3600 秒 |
+| `slide-deck`、`quiz`、`flashcards`、`infographic`、`report`、`data-table`、`revise-slide` | 300 秒 |
+
+`--timeout` 与 `--interval` 在没有 `--wait` 时无效。
+
+语言支持：
+
+- `audio`、`video`、`cinematic-video`、`report`、`infographic`、`slide-deck`、`data-table`、`mind-map` 支持 `--language LANG`，优先级为 `--language` > `NOTEBOOKLM_HL` > 配置 > `en`。
+- `quiz` 与 `flashcards` 也接受 `--language`，但只有显式传入才会发送；不会应用 `NOTEBOOKLM_HL` 或配置。
+- `revise-slide` 不接受 `--language`。
+
+## generate audio
+
+生成音频概览（播客）。
+
+```bash
+notebooklm generate audio [DESCRIPTION] [OPTIONS]
+```
+
+| 选项 | 取值 | 默认值 |
+|------|------|--------|
+| `--format` | `deep-dive`、`brief`、`critique`、`debate` | `deep-dive` |
+| `--length` | `short`、`default`、`long` | `default` |
+| `--later` | 排队稍后生成，返回 `scheduled`，不能与 `--wait` 组合 | 关闭 |
+
+```bash
+notebooklm generate audio
+notebooklm generate audio "Compare the two main viewpoints" --format debate
+notebooklm generate audio "Focus on key points" --wait
+notebooklm generate audio -s src_abc -s src_def
+notebooklm generate audio --json
+notebooklm generate audio --later --json
+notebooklm generate audio --prompt-file instructions.txt --format debate
+```
+
+JSON 输出为 `{"task_id": "abc123...", "notebook_id": "nb456...", "status": "pending"}`；`--later` 返回的 `status` 为 `scheduled`。
+
+## generate video
+
+生成视频概览。`--format cinematic` 会使用 Veo 3 生成纪录片式画面，忽略 `--style`，通常需要 30–40 分钟，并要求 AI Ultra。
+
+```bash
+notebooklm generate video [DESCRIPTION] [OPTIONS]
+```
+
+| 选项 | 取值 | 默认值 |
+|------|------|--------|
+| `--format` | `explainer`、`brief`、`cinematic`、`short` | `explainer` |
+| `--style` | `auto`、`custom`、`classic`、`whiteboard`、`kawaii`、`anime`、`watercolor`、`retro-print`、`heritage`、`paper-craft` | `auto` |
+| `--style-prompt TEXT` | `--style custom` 时必填；`cinematic` / `short` 下拒绝 | - |
+| `--later` | 排队稍后生成；`--format cinematic` 拒绝 | 关闭 |
+
+`short` 是竖屏短视频，使用固定风格，不接受 `--style` / `--style-prompt`。
+
+```bash
+notebooklm generate video "Explain for 5 year olds" --style kawaii
+notebooklm generate video --style custom --style-prompt "hand-drawn diagrams"
+notebooklm generate video --format cinematic "documentary overview"
+notebooklm generate video -s src_123 --json
+```
+
+### generate cinematic-video
+
+`cinematic-video` 是 `video --format cinematic` 的别名：
+
+```bash
+notebooklm generate cinematic-video "Documentary about quantum physics"
+```
+
+向该别名传入非 `cinematic` 的 `--format` 会以 `2` 退出并报 `UsageError`；其他格式请使用 `generate video --format <other>`。
+
+## generate slide-deck
+
+```bash
+notebooklm generate slide-deck [DESCRIPTION] [OPTIONS]
+```
+
+| 选项 | 取值 | 默认值 |
+|------|------|--------|
+| `--format` | `detailed`、`presenter` | `detailed` |
+| `--length` | `default`、`short` | `default` |
+| `--later` | 排队稍后生成 | 关闭 |
+
+```bash
+notebooklm generate slide-deck
+notebooklm generate slide-deck "Focus on the executive summary" --format presenter
+notebooklm generate slide-deck --length short --wait
+```
+
+## generate revise-slide
+
+用自然语言修改已有幻灯片中的某一页。幻灯片必须已经完整生成。
+
+```bash
+notebooklm generate revise-slide DESCRIPTION --artifact ID --slide N [OPTIONS]
+```
+
+| 选项 | 说明 |
+|------|------|
+| `-a, --artifact ID` | 要修改的幻灯片产物 ID，**必填** |
+| `--slide N` | 从 0 开始的幻灯片索引，**必填**（0 表示第一页） |
+| `--wait / --no-wait` | 是否阻塞（默认 `--no-wait`） |
+| `--timeout SECONDS` | 默认 300 |
+| `--interval SECONDS` | 默认 2 |
+| `--retry N` | 限流重试 |
+| `--json` | 机器可读输出 |
+| `--prompt-file PATH` | 从文件读取修改说明 |
+
+```bash
+notebooklm generate revise-slide "Move the title up" --artifact art123 --slide 0
+notebooklm generate revise-slide "Remove taxonomy table" --artifact art123 --slide 3 --wait
+```
+
+用 `artifact list` 找到目标产物 ID。
+
+## generate quiz
+
+```bash
+notebooklm generate quiz [DESCRIPTION] [OPTIONS]
+```
+
+| 选项 | 取值 | 默认值 |
+|------|------|--------|
+| `--quantity` | `fewer`、`standard`、`more` | `standard` |
+| `--difficulty` | `easy`、`medium`、`hard` | `medium` |
+| `--question-types` | 逗号分隔：`multiple-choice`、`multiple-select`、`fill-in-the-blank`、`short-answer` | 全部 |
+| `--language CODE` | 仅显式传入时发送 | 不发送 |
+| `--images / --text-only` | 是否包含来源图片 | 服务端默认（图片） |
+| `--later` | 排队稍后生成 | 关闭 |
+
+```bash
+notebooklm generate quiz "focus on vocabulary terms"
+notebooklm generate quiz --difficulty hard --quantity more
+notebooklm generate quiz --question-types multiple-choice,short-answer --text-only
+```
+
+## generate flashcards
+
+```bash
+notebooklm generate flashcards [DESCRIPTION] [OPTIONS]
+```
+
+选项与 `quiz` 相同，但没有 `--question-types`：
+
+| 选项 | 取值 | 默认值 |
+|------|------|--------|
+| `--quantity` | `fewer`、`standard`、`more` | `standard` |
+| `--difficulty` | `easy`、`medium`、`hard` | `medium` |
+| `--language CODE` | 仅显式传入时发送 | 不发送 |
+| `--images / --text-only` | 是否包含来源图片 | 服务端默认（图片） |
+| `--later` | 排队稍后生成 | 关闭 |
+
+```bash
+notebooklm generate flashcards --quantity more --difficulty hard
+notebooklm generate flashcards --wait --json
+```
+
+## generate infographic
+
+```bash
+notebooklm generate infographic [DESCRIPTION] [OPTIONS]
+```
+
+| 选项 | 取值 | 默认值 |
+|------|------|--------|
+| `--orientation` | `landscape`、`portrait`、`square` | `landscape` |
+| `--detail` | `concise`、`standard`、`detailed` | `standard` |
+| `--style` | `auto`、`sketch-note`、`professional`、`bento-grid`、`editorial`、`instructional`、`bricks`、`clay`、`anime`、`kawaii`、`scientific` | `auto` |
+| `--later` | 排队稍后生成 | 关闭 |
+
+```bash
+notebooklm generate infographic
+notebooklm generate infographic --orientation portrait --detail detailed
+notebooklm generate infographic --style bento-grid --wait
+```
+
+## generate report
+
+```bash
+notebooklm generate report [DESCRIPTION] [OPTIONS]
+```
+
+| 选项 | 取值 | 默认值 |
+|------|------|--------|
+| `--format` | `briefing-doc`、`study-guide`、`blog-post`、`custom` | `briefing-doc` |
+| `--append TEXT` | 为内置模板追加指令；`--format custom` 下无效果 | - |
+| `--later` | 排队稍后生成 | 关闭 |
+
+如果传入描述而 `--format` 仍为默认的 `briefing-doc`，命令会自动切换到 `custom`。需要内置模板时请显式指定 `--format`。
+
+```bash
+notebooklm generate report --format study-guide
+notebooklm generate report "Executive summary for stakeholders" --format briefing-doc
+notebooklm generate report --format study-guide -s src_001 -s src_002
+notebooklm generate report "Create a white paper analyzing the key trends"
+notebooklm generate report --format study-guide --append "Target audience: beginners"
+notebooklm generate report --format briefing-doc --append "Focus on AI trends, keep it under 2 pages"
+notebooklm generate report --prompt-file custom_report.txt
+```
+
+`--append` 只对非 `custom` 格式有效；在 `custom` 下会打印警告并忽略。
+
+## generate data-table
+
+```bash
+notebooklm generate data-table DESCRIPTION [OPTIONS]
+```
+
+`DESCRIPTION` 必填，可用 `--prompt-file` 替代。仅支持统一选项（`--language`、`-s`、`--wait/--no-wait`、`--timeout`、`--interval`、`--retry`、`--json`），没有 `--later`。
+
+```bash
+notebooklm generate data-table "compare key concepts"
+notebooklm generate data-table -s src_001 "timeline of events"
+```
+
+<Callout type="warn" title="新建 Data Table 已不可用">
+  NotebookLM Studio 不再支持创建新的 Data Table。`generate data-table` 会给出警告。需要表格时，可用 `notebooklm ask` 让模型基于来源返回 CSV 文本；已有的 Studio 表格仍可通过 `notebooklm download data-table` 导出。
+</Callout>
+
+## generate mind-map
+
+```bash
+notebooklm generate mind-map [OPTIONS]
+```
+
+| 选项 | 取值 | 默认值 |
+|------|------|--------|
+| `--kind` | `interactive`、`note-backed` | `interactive` |
+| `--instructions TEXT` | 引导生成的自由文本提示 | - |
+| `--language LANG` | 输出语言 | 继承优先级 |
+
+`mind-map` 没有 `--wait`、`--timeout`、`--interval`、`--retry`、`--prompt-file`。
+
+两种思维导图：
+
+| 类型 | 行为 |
+|------|------|
+| `interactive` | Studio 产物，需要轮询到完成（Web 应用当前创建的类型） |
+| `note-backed` | 以笔记形式存储的 JSON 节点树，同步生成 |
+
+两者都输出相同的 `{mind_map, note_id, kind}`，都会出现在 `artifact list --type mind-map` 中，也都能用 `download mind-map` 下载。`--instructions` 对 `interactive` 可靠生效（通过 `CREATE_ARTIFACT` 的提示槽，`artifact get-prompt` 可读回）；`note-backed` 会透传到 `GENERATE_MIND_MAP`，但服务端不一定采纳。
+
+```bash
+notebooklm generate mind-map
+notebooklm generate mind-map --kind note-backed
+notebooklm generate mind-map --instructions "group by methodology"
+```
+
+## --later 的适用范围
+
+`--later` 让服务端选择稍后的时间（通常几小时后）生成，返回 `scheduled`，不能与 `--wait` 组合；需要在之后用返回的 task id 单独轮询。
+
+| 支持 `--later` | 不支持 |
+|----------------|--------|
+| `audio`、`video`、`report`、`quiz`、`flashcards`、`infographic`、`slide-deck` | `cinematic-video`（含 `video --format cinematic`）、`data-table`、`mind-map`、`revise-slide` |
+
+```bash
+notebooklm generate report --format study-guide --later --json
+notebooklm generate quiz --later --json
+notebooklm --backend android generate infographic --later --json
+```
+
+## artifact
+
+管理已有产物。所有子命令都接受 `-n/--notebook`，解析顺序与生成命令一致。
+
+| 子命令 | 参数 | 选项 | 示例 |
+|--------|------|------|------|
+| `list` | - | `--type`、`--limit N`、`--no-truncate`、`--json` | `artifact list --type audio --limit 5` |
+| `get` | `ARTIFACT_ID` | `--json` | `artifact get art123` |
+| `get-prompt` | `ARTIFACT_ID` | `--json` | `artifact get-prompt art123` |
+| `rename` | `ARTIFACT_ID NEW_TITLE` | `--json` | `artifact rename art123 "Title"` |
+| `delete` | `ARTIFACT_ID` | `-y/--yes`、`--json` | `artifact delete art123 -y` |
+| `export` | `ARTIFACT_ID` | `--title TEXT`（必填）、`--type docs\|sheets`、`--json` | `artifact export art123 --title "My Doc" --type sheets` |
+| `poll` | `TASK_ID` | `--json` | `artifact poll task123` |
+| `wait` | `ARTIFACT_ID` | `--timeout`、`--interval`、`--json` | `artifact wait art123 --timeout 600` |
+| `retry` | `ARTIFACT_ID` | `--wait`、`--timeout`、`--interval`、`--json` | `artifact retry art123 --wait` |
+| `suggestions` | - | `--json` | `artifact suggestions` |
+| `copy` | `ARTIFACT_ID... --to <notebook>` | `--to`（必填）、`--json` | `artifact copy art1 --to 1a2b3c` |
+| `choices` | - | `--json` | `artifact choices` |
+
+`artifact list --type` 的取值：`all`（默认）、`audio`、`video`、`slide-deck`、`quiz`、`flashcard`、`infographic`、`data-table`、`mind-map`、`report`、`fantasy-map`、`file`。`--limit` 默认不限制。
+
+`artifact export` 的 `--title` 必填，`--type` 默认 `docs`，可选 `sheets`。
+
+```bash
+notebooklm artifact list --notebook nb_abc --type audio --json
+notebooklm artifact get art123 --json
+notebooklm artifact get-prompt art123 --json
+notebooklm artifact rename art123 "Final cut"
+notebooklm artifact delete art123 -y --json
+notebooklm artifact export art123 --title "Climate briefing" --type docs
+notebooklm generate audio -n nb456 --json
+notebooklm artifact poll task_abc -n nb456
+notebooklm artifact wait task_abc -n nb456 --timeout 600 --json
+notebooklm artifact retry art123 --wait
+notebooklm artifact suggestions --json
+notebooklm artifact copy art1 art2 --to 1a2b3c --json
+notebooklm artifact choices --json
+```
+
+### poll 与 wait 的区别
+
+API 返回的同一个标识符在创建期是 `task_id`，在 `artifact list` 出现后是 `artifact_id`。两个命令的分工是操作性的，不是语义性的：
+
+| 命令 | 行为 |
+|------|------|
+| `artifact poll TASK_ID` | 单次非阻塞状态查询。直接把 `generate` 返回的 `task_id` 传进来；不做前缀匹配，因此 `generate` 一返回就能用 |
+| `artifact wait ARTIFACT_ID` | 阻塞（指数退避）直到产物为 `completed`、`failed` 或 `--timeout` 到期。接受完整 UUID 或唯一前缀，前缀会在 `artifact list` 中解析 |
+
+排查“poll 报 not_found 但 list 能看到”时，先比较两边的笔记本 ID。`poll` 不会像 `wait` 那样在列表中做前缀解析。
+
+### retry
+
+`artifact retry` 原地重跑一个**失败**产物的生成（对应 Web UI 的 Retry 按钮），不会先删除，ID 保持不变。默认启动后立即返回；`--wait` 阻塞到终态。同步拒绝（限流、配额、不可重试）会以非零退出并返回类型化错误，而不是报告“已启动”。
+
+### mind-map 删除
+
+对 Mind Map 执行 `artifact delete` 会清空其内容，而不是移除产物条目——思维导图与笔记存放在一起，Google 之后可能回收已清空的条目。此时 CLI 打印 `Cleared mind map:` 而不是 `Deleted artifact:`。
+
+### copy
+
+`artifact copy` 把 Studio 产物复制到另一个笔记本，打印“原 ID → 副本 ID”。部分复制会在 `--json` 的 `not_copied` 中列出未复制的 ID，并以 `1` 退出。
+
+### choices
+
+`artifact choices` 输出 Studio “Customize” 的选项表：音频/视频/幻灯片格式码，以及报告预设及其完整指令（`--json` 下）。这是账户级数据；`-n` 可选，只用于填充请求的 `project_id` 槽位。
+
+## download
+
+```bash
+notebooklm download <type> [OUTPUT_PATH] [OPTIONS]
+```
+
+所有下载子命令共享同一组选择、安全与输出参数：
+
+| 选项 | 说明 |
+|------|------|
+| `-n, --notebook ID` | 目标笔记本 |
+| `-a, --artifact ID` | 按产物 ID 选择 |
+| `--all` | 下载该类型的全部产物 |
+| `--latest` | 只下载最新一个（默认行为） |
+| `--earliest` | 只下载最早一个 |
+| `--name TEXT` | 按标题模糊匹配 |
+| `--dry-run` | 只预览，不实际下载 |
+| `--force` | 覆盖已存在文件 |
+| `--no-clobber` | 不覆盖：单个下载失败，`--all` 跳过冲突项；默认是自动重命名 |
+| `--json` | 输出 JSON |
+
+类型、默认扩展名与默认目录：
+
+| 类型 | 默认扩展名 | 默认目录 | 说明 |
+|------|------------|----------|------|
+| `audio` | `.m4a` | `./audio` | AAC 音频封装在 MP4 容器中 |
+| `video` | `.mp4` | `./video` | 视频概览 |
+| `slide-deck` | `.pdf` 或 `.pptx` | `./slide-decks` | 默认 PDF |
+| `infographic` | `.png` | `./infographic` | 信息图 |
+| `report` | `.md` | `./reports` | Markdown 报告 |
+| `mind-map` | `.json` | `./mind-maps` | JSON 节点树 |
+| `data-table` | `.csv` | `./data-tables` | UTF-8 带 BOM，便于 Excel 打开 |
+| `quiz` | `.json` | `./quizzes` | 默认 JSON |
+| `flashcards` | `.json` | `./flashcards` | 默认 JSON |
+
+`cinematic-video` 是 `download video` 的别名，二者共享同一产物类型。
+
+### 格式选项
+
+| 命令 | `--format` 取值 | 默认值 |
+|------|-----------------|--------|
+| `download slide-deck` | `pdf`、`pptx` | `pdf` |
+| `download quiz` | `json`、`markdown`、`html` | `json` |
+| `download flashcards` | `json`、`markdown`、`html` | `json` |
+
+```bash
+notebooklm download audio ./podcast.m4a
+notebooklm download audio --all
+notebooklm download video --latest
+notebooklm download cinematic-video ./documentary.mp4
+notebooklm download slide-deck --name "Final Presentation"
+notebooklm download slide-deck --format pptx
+notebooklm download infographic --all
+notebooklm download report ./study-guide.md
+notebooklm download mind-map ./concept-map.json
+notebooklm download data-table ./research-data.csv
+notebooklm download quiz quiz.json
+notebooklm download quiz --format markdown quiz.md
+notebooklm download flashcards cards.json
+notebooklm download flashcards --format html cards.html
+notebooklm download audio --all --dry-run
+```
+
+quiz / flashcards 的输出格式：
+
+- **JSON**：保留完整 API 字段（`answerOptions`、`rationale`、`isCorrect`、`hint` 等）；flashcards 会把 `f`/`b` 键规范化为 `front`/`back`。
+- **Markdown**：人类可读，正确答案用复选框标记。
+- **HTML**：NotebookLM 返回的原始 HTML。
+
+## 脚本示例
+
+一次生成并轮询到完成：
+
+```bash
+task_id=$(notebooklm generate audio --json | jq -r '.task_id')
+notebooklm artifact poll "$task_id" --json | jq '.status'
+```
+
+批量导出所有信息图并记录文件名：
+
+```bash
+notebooklm download infographic --all --json \
+  | jq -r '.artifacts[] | select(.status == "downloaded") | .filename'
+```
+
+按标题选择报告并导出为 Docs：
+
+```bash
+artifact_id=$(notebooklm artifact list --type report --json \
+  | jq -r '.artifacts[] | select(.title | test("Study Guide")) | .id' | head -n1)
+notebooklm artifact export "$artifact_id" --title "Study Guide" --type docs
+```
+
+更多关于笔记、分享与元数据的命令见[笔记、分享与元数据](/docs/cli/notes-admin)；下载功能的产品级说明见[下载指南](/docs/guides/downloads)。

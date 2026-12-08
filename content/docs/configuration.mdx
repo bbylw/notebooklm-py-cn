@@ -1,0 +1,339 @@
+---
+title: 配置
+description: 了解 notebooklm-py 的配置目录、profile、语言、环境变量、超时与并发设置，以及凭据安全要求。
+---
+
+本页介绍 `notebooklm-py` 的存储位置、profile 机制、语言设置、环境变量、超时与并发行为。所有配置都围绕一个统一的根目录组织，默认是 `~/.notebooklm/`。
+
+## 配置目录与关键文件
+
+```text
+~/.notebooklm/
+├── config.json                    # 全局配置：default_profile、language
+├── profiles/
+│   ├── default/                   # 默认 profile（自动创建）
+│   │   ├── storage_state.json     # 认证 Cookie 与会话
+│   │   ├── master_token.json      # 可选的持久无头/Android 凭据
+│   │   ├── context.json           # CLI 上下文：当前笔记本、对话
+│   │   └── browser_profile/       # 持久化 Chromium 配置
+│   └── work/
+│       ├── storage_state.json
+│       ├── master_token.json
+│       ├── context.json
+│       └── browser_profile/
+```
+
+`config.json` 保存**进程级、全局**设置，而不是每个 profile 各一份：
+
+```json
+{
+  "default_profile": "work",
+  "language": "zh_Hans"
+}
+```
+
+其中 `default_profile` 是持久化的默认 profile，`language` 是全局界面/输出语言。
+
+**旧版目录迁移**：从没有 profile 的旧版本升级时，首次运行会把扁平文件自动迁移到 `profiles/default/`。迁移使用 `~/.notebooklm/.migration.lock` 单写者文件锁，因此并发的 CLI 调用（例如容器启动竞争）不会交错复制；未获得锁的进程会重新检查完成标记并直接退出。旧的扁平布局仍然可以作为回退使用。
+
+设置 `NOTEBOOKLM_HOME` 可以整体迁移根目录：
+
+```bash
+export NOTEBOOKLM_HOME=/custom/path
+# 所有文件改为 /custom/path/profiles/<profile>/
+```
+
+### storage_state.json
+
+保存从浏览器会话提取的认证数据，包括 Cookie 数组、`origins` 以及可选的账户路由信息：
+
+```json
+{
+  "cookies": [
+    {
+      "name": "SID",
+      "value": "...",
+      "domain": ".google.com",
+      "path": "/",
+      "httpOnly": true,
+      "secure": true
+    }
+  ],
+  "origins": [],
+  "notebooklm": {
+    "version": 1,
+    "account": {
+      "authuser": 0,
+      "email": "you@example.com"
+    }
+  }
+}
+```
+
+Cookie 要求分为两级：
+
+- **Tier 1，严格必需**：始终需要 `SID`；此外需要 `__Secure-1PSIDTS`，除非 Tier 2 绑定完整（仅凭 `SID` 加该绑定即可通过认证）。恢复流程可能在验证前重新铸造 `__Secure-1PSIDTS`。
+- **Tier 2，次级绑定**：存在 `OSID`，或同时存在 `APISID`、`SAPISID` 与裸 `LSID`（三者缺一不可）。缺少 Tier 2 时只记录警告而不抛错，以免破坏 Workspace SSO 等边缘流程；但没有它，即使 Tier 1 有效也可能无法完成主页 GET。
+
+实践中应通过 `notebooklm login` 提取完整 Cookie 集，不要手动裁剪。Chrome 127+ 的 App-Bound Encryption 会让部分导出工具生成不完整集合，这是「登录后立刻过期」的常见原因。
+
+可选的 `notebooklm.account` 块记录多账户会话的 Google 账户路由。`notebooklm auth refresh` 只能补齐缺失的元数据；如果元数据存在但指向错误账户，请使用 `notebooklm login --browser-cookies <browser> --account EMAIL` 显式重新绑定。
+
+用 `--storage` 覆盖单个文件的路径：
+
+```bash
+notebooklm --storage /path/to/storage_state.json list
+```
+
+### context.json
+
+保存当前 CLI 上下文，例如选中的笔记本：
+
+```json
+{
+  "notebook_id": "abc123def456",
+  "title": "季度评审笔记",
+  "is_owner": true,
+  "role": "owner",
+  "created_at": "2026-05-01T17:43:21Z"
+}
+```
+
+- `notebook_id` 由 `notebooklm use` 写入，所有接受 `-n/--notebook` 的命令都会读取它。
+- `title`、`is_owner`、`role`、`created_at` 是选择笔记本时捕获的元数据，避免 `status` 等展示命令额外发起请求。`role` 为 `owner`、`editor` 或 `viewer`；`is_owner` 是 `role == "owner"` 的兼容简写。
+- 该文件由 `notebooklm use`、`notebooklm clear` 和 `auth` 相关命令自动维护。
+
+### browser_profile/
+
+`notebooklm login` 使用的持久化 Chromium 用户数据目录。持久化配置让浏览器看起来像普通用户安装，从而降低自动化检测导致的登录拦截。
+
+重置方式：删除该目录后重新执行 `notebooklm login`。
+
+使用 `--storage <path>` 时，浏览器配置与存储文件隔离。名为 `storage_state.json` 的文件使用同级的 `browser_profile/`；其他文件名使用 `<path>.browser_profile`，例如 `A.json` 对应 `A.json.browser_profile/`。文件名超过 255 字节时，会映射为稳定的 `storage-<hash>.browser_profile/`。
+
+为显式存储新建的浏览器目录包含 `.notebooklm-owned` 标记。`login --fresh` 不会递归删除无归属的旁路目录，`auth logout` 会跳过并报告保留路径。
+
+### master_token.json
+
+仅由 `notebooklm login --master-token --account EMAIL` 写入，需要 `headless` 或 `android` extra 提供的 `gpsoauth`。文件保存持久的 Google master token，权限为 `0600`，可按需铸造或刷新该 profile 的 `storage_state.json`，无需每次启动浏览器。
+
+```json
+{
+  "version": 1,
+  "email": "you@example.com",
+  "android_id": "<hex>",
+  "master_token": "aas_et/..."
+}
+```
+
+当它与 `storage_state.json` 同时存在时，过期会话会自动重新铸造；存储缺失时，`notebooklm auth refresh` 可从同级 token 生成存储并做一次被动校验。
+
+<Callout type="error" title="全账户持久凭据">
+master token 的影响范围远大于会过期的 `storage_state.json`，且修改密码不会使其失效。请仅使用专用或一次性账户，文件保持 `0600`，绝不提交或记录到日志。
+</Callout>
+
+## Profile 与多账户
+
+Profile 是管理多个 Google 账户的推荐方式。每个 profile 在 `~/.notebooklm/profiles/<name>/` 下拥有独立的存储、上下文和浏览器配置。
+
+```bash
+# 创建并认证 profile
+notebooklm profile create work
+notebooklm -p work login
+notebooklm -p work list
+
+notebooklm profile create personal
+notebooklm -p personal login
+
+# 切换持久默认 profile
+notebooklm profile switch work
+notebooklm list
+
+# 列出所有 profile
+notebooklm profile list
+
+# 会话级覆盖，不改变持久默认值
+export NOTEBOOKLM_PROFILE=personal
+notebooklm list
+```
+
+选择 profile 的解析顺序为：
+
+1. `-p/--profile` 命令行标志；
+2. `NOTEBOOKLM_PROFILE` 环境变量；
+3. `~/.notebooklm/config.json` 中的 `default_profile`；
+4. 内置默认值 `default`。
+
+`profile delete` 拒绝删除当前激活的默认 profile，需要先用 `profile switch` 切换到其他 profile。
+
+另一种隔离方式是整体切换 `NOTEBOOKLM_HOME`：
+
+```bash
+export NOTEBOOKLM_HOME=~/.notebooklm-work
+notebooklm login
+```
+
+使用 `--storage <path>` 时注意存在**两个不同的上下文文件**：
+
+- 笔记本/对话上下文位于 `<path>.context.json`。不同 `--storage` 调用之间看不到彼此选中的笔记本，也不会污染默认 profile。
+- 账户路由元数据（`notebooklm.account`）内联在所选 `storage_state.json` 中，因此复制文件和 `NOTEBOOKLM_AUTH_JSON` 会保持与原 profile 相同的 Google 账户路由。
+
+查看当前实际使用的路径：
+
+```bash
+notebooklm status --paths
+```
+
+## 语言设置
+
+语言是**全局配置，不属于单个 profile**：切换 `notebooklm -p work` 不会切换语言。语言值会作为 `hl` 查询参数附加到每个 batchexecute RPC，并用于 `generate audio|video|slide-deck|infographic|data-table|mind-map|report` 等命令。
+
+```bash
+notebooklm language list          # 列出支持的语言
+notebooklm language get           # 查看当前设置（会与服务器同步）
+notebooklm language get --local   # 只读取本地配置
+notebooklm language set zh_Hans   # 设置简体中文
+notebooklm language set ja --local
+```
+
+生成命令的语言解析顺序：
+
+1. `--language` 命令行标志；
+2. `NOTEBOOKLM_HL` 环境变量；
+3. **全局** `~/.notebooklm/config.json` 中的 `language`；
+4. `en`。
+
+```bash
+export NOTEBOOKLM_HL=zh_Hans
+notebooklm generate audio "做一个深度解读"
+```
+
+该值会去除首尾空白；空值或纯空白回退到 `en`。在 Python API 中，`ArtifactsAPI.generate_*` 省略 `language` 时仍保留历史上的 `"en"` 默认；传入 `language=None` 才会启用 `NOTEBOOKLM_HL` 解析器。
+
+## 环境变量
+
+### 核心变量
+
+| 变量 | 作用 | 默认值 |
+| --- | --- | --- |
+| `NOTEBOOKLM_HOME` | 所有 per-profile 文件的根目录 | `~/.notebooklm` |
+| `NOTEBOOKLM_PROFILE` | 激活的 profile 名称 | `default` |
+| `NOTEBOOKLM_BACKEND` | 首选后端：`web` 或 `android`；显式 SDK/CLI/MCP/REST 参数优先 | `web` |
+| `NOTEBOOKLM_AUTH_JSON` | 内联认证 JSON（CI/CD），绕过磁盘上的 profile 存储 | 未设置 |
+| `NOTEBOOKLM_NOTEBOOK` | 未传 `-n/--notebook` 时的默认笔记本 ID | 未设置 |
+| `NOTEBOOKLM_HL` | 默认界面/输出语言代码（如 `en`、`ja`、`zh_Hans`） | `en` |
+| `NOTEBOOKLM_BASE_URL` | Gemini Notebook 基础地址，仅接受允许的四个 origin | `https://notebook.google.com` |
+| `NOTEBOOKLM_BL` | 聊天流式端点的 `bl` 构建标签 | 内置 `_env.DEFAULT_BL` |
+| `NOTEBOOKLM_TRANSPORT` | HTTP 传输：`httpx` 或 `curl_cffi` | `httpx` |
+| `NOTEBOOKLM_LOG_LEVEL` | 日志级别：`DEBUG`、`INFO`、`WARNING`、`ERROR` | `WARNING` |
+| `NOTEBOOKLM_RPC_OVERRIDES` | JSON 对象，把 RPC 方法名映射到 ID（社区自修补） | 未设置 |
+| `NOTEBOOKLM_REFRESH_CMD` | 认证刷新时调用的外部命令，必须以 `0` 退出并重写存储文件 | 未设置 |
+| `NOTEBOOKLM_DISABLE_KEEPALIVE_POKE` | 设为 `1` 禁用主动的 `RotateCookies` 保活请求 | `0` |
+| `NOTEBOOKLM_HEADLESS_REAUTH` | 设为 `1` 启用冷启动与自动刷新路径中的 L3 无头重认证 | `0` |
+| `NOTEBOOKLM_HEADLESS_REAUTH_CDP_URL` | L3 重认证使用的回环 Chrome DevTools 端点 | 未设置 |
+| `NOTEBOOKLM_WINDOWS_EVENT_LOOP` | 仅 Windows CLI：`proactor` 或 `selector` | `proactor` |
+| `NOTEBOOKLM_QUIET_DEPRECATIONS` | 设为 `1`/`true`/`yes`/`on` 抑制公共 API 弃用警告 | 未设置 |
+| `NOTEBOOKLM_PROMOTION_EXIT_TIMEOUT` | 退出时等待旧版上下文迁移完成的秒数上限 | `30` |
+
+`NOTEBOOKLM_BASE_URL` 只接受以下 origin，其他 scheme、host 或 path 会抛出 `ValueError`：
+
+- `https://notebook.google.com`（默认）
+- `https://notebooklm.google.com`（改名前的个人版，仍可用）
+- `https://notebook.cloud.google.com`（企业版）
+- `https://notebooklm.cloud.google.com`（旧企业版）
+
+<Callout type="info" title="没有 NOTEBOOKLM_STORAGE">
+本项目不读取 `NOTEBOOKLM_STORAGE` 环境变量。覆盖认证文件请使用根级 `--storage PATH`；内联认证使用 `NOTEBOOKLM_AUTH_JSON`；整体迁移目录使用 `NOTEBOOKLM_HOME`。
+</Callout>
+
+### MCP 与 REST 服务器变量
+
+| 变量 | 作用 | 默认值 |
+| --- | --- | --- |
+| `NOTEBOOKLM_MCP_TRANSPORT` | MCP 传输：`stdio` 或 `http` | `stdio` |
+| `NOTEBOOKLM_MCP_HOST` | MCP HTTP 绑定主机 | `127.0.0.1` |
+| `NOTEBOOKLM_MCP_PORT` | MCP HTTP 绑定端口 | `9420` |
+| `NOTEBOOKLM_MCP_ALLOW_EXTERNAL_BIND` | 允许绑定非回环地址，仅在可信代理后使用 | `0` |
+| `NOTEBOOKLM_MCP_CHAT_CONCURRENCY` | 并发分离式聊天生成数，限制在 1–16 | `3` |
+| `NOTEBOOKLM_MCP_CHAT_JOB_TIMEOUT` | 分离式聊天的总时限（含排队） | 无限制 |
+| `NOTEBOOKLM_MCP_PROFILES` | 逗号分隔的 MCP profile 列表 | 未设置 |
+| `NOTEBOOKLM_MCP_PROFILE_STARTUP_TIMEOUT` | 每个 profile 启动/恢复的秒数 | `30` |
+| `NOTEBOOKLM_SERVER_TOKEN` | REST `/v1` 请求必需的 Bearer Token，未设置则拒绝启动 | 未设置 |
+| `NOTEBOOKLM_SERVER_HOST` | REST 绑定主机 | `127.0.0.1` |
+| `NOTEBOOKLM_SERVER_PORT` | REST 绑定端口 | `8000` |
+| `NOTEBOOKLM_SERVER_ALLOW_EXTERNAL_BIND` | 允许绑定非回环地址 | `0` |
+| `NOTEBOOKLM_SERVER_PROFILES` | 逗号分隔的 REST profile 列表 | 未设置 |
+
+REST 服务器还提供按路由组限流的并发变量：`NOTEBOOKLM_SERVER_SOURCE_MUTATION_CONCURRENCY`（`4`）、`NOTEBOOKLM_SERVER_SOURCE_WAIT_CONCURRENCY`（`4`）、`NOTEBOOKLM_SERVER_GENERATION_CONCURRENCY`（`2`）、`NOTEBOOKLM_SERVER_DOWNLOAD_CONCURRENCY`（`2`）、`NOTEBOOKLM_SERVER_RESEARCH_CONCURRENCY`（`2`）、`NOTEBOOKLM_SERVER_CHAT_CONCURRENCY`（`4`）。
+
+## 超时、重试与并发
+
+大多数 batchexecute RPC 默认使用 **30 秒**的 HTTP 请求超时，以及更紧的 **10 秒**连接建立超时。较短的连接超时可以更快暴露网络问题，读取超时则容纳较慢的服务器响应。可通过 `NotebookLMClient(..., timeout=)` 为不同工作负载调整。
+
+聊天流式端点（`ChatAPI.ask`）有独立的每次读取静默窗口 `chat_timeout`：
+
+- 未设置时为 `max(180 秒, timeout=)`。180 秒是因为共享笔记本的首个流式字节可能很慢；以 `timeout=` 为下限，保证更大的配置预算仍能传递到聊天。
+- 超时表示该窗口内服务器没有发送任何流字节（首字节前或分块之间），不代表总生成时间超过 30 秒。
+- 传入 `chat_timeout=None` 表示完全继承普通客户端超时。
+- CLI 的 `ask --request-timeout N` 会覆盖这两个值。
+
+`IMPORT_RESEARCH`（`research.import_sources`）有第三个窗口：服务器在返回单个 RPC 前会摄取所有条目，因此窗口随批量大小增长，为 **60 秒 + 每个来源 3 秒，上限 240 秒**，可用 `import_research_timeout=` 调整。
+
+`timeout=` 是每个 RPC 的基础读取预算；上述内置窗口是**默认值而非上限**，只会延长基础预算，不会缩短。显式传入的 `chat_timeout=` 或 `import_research_timeout=` 则是最终值，可以低于 `timeout=`，用于刻意快速失败。
+
+Python 侧建议使用 `notebooklm.options` 中按职责分组的 `ClientConfig`：
+
+- `WebTransportOptions` 拥有独立的读、写、连接池超时；
+- `AndroidBackendConfig` 拥有聚合的逻辑 RPC 超时；
+- `TransferOptions` 拥有可恢复上传的 start/finalize 与 Drive HTTP 阶段超时。
+
+旧的扁平参数 `timeout=` 和 `upload_timeout=` 在 v0.x 仍然可用，但非默认用法会发出弃用警告。
+
+其他并发与保活要点：
+
+- `auth refresh` 推荐每 **15–20 分钟**运行一次；更频繁会被 60 秒的 mtime 保护跳过，更稀疏可能越过 `__Secure-1PSIDTS` 的服务端有效期。
+- Python 长驻进程可使用 `NotebookLMClient(..., keepalive=<秒>)`，无需外部调度器。
+- MCP 的分离式聊天默认并发为 `3`，超出部分按 FIFO 排队；`NOTEBOOKLM_MCP_CHAT_CONCURRENCY` 会被限制在 1–16。
+- REST 的并发旋钮只对昂贵的写/生成/下载/研究/阻塞聊天路由施加背压，不影响 `/healthz` 以及廉价的读、列表、轮询路由。
+
+## 配置优先级
+
+通用规则（从高到低）：
+
+1. CLI 标志（如 `--storage`、`-p/--profile`、`-n/--notebook`、`--language`）；
+2. 进程环境变量；
+3. profile 配置与 `context.json` 上下文；
+4. 内置默认值。
+
+几个关键解析链：
+
+- **Profile**：`-p/--profile` → `NOTEBOOKLM_PROFILE` → `config.json` 的 `default_profile` → `default`。
+- **认证来源**：`--storage` → `NOTEBOOKLM_AUTH_JSON` → 当前 profile 的 `storage_state.json` → 默认 profile 的存储 → 旧版 `~/.notebooklm/storage_state.json`。
+- **默认笔记本**：`-n/--notebook` → `NOTEBOOKLM_NOTEBOOK` → `notebooklm use` 写入的上下文 → 报错。
+- **语言**：`--language` → `NOTEBOOKLM_HL` → 全局 `config.json` 的 `language` → `en`。
+- **日志级别**：`--quiet`（强制 `ERROR`）→ `-v/-vv`（强制 `INFO`/`DEBUG`）→ `NOTEBOOKLM_DEBUG_RPC=1`（强制 `DEBUG`）→ `NOTEBOOKLM_LOG_LEVEL` → `WARNING`。
+
+`--quiet` 与 `-v/-vv` 互斥，同时使用会以退出码 `2` 报 `UsageError`。
+
+注意：`NOTEBOOKLM_AUTH_JSON` 存在时无法执行 `notebooklm login`，REST/MCP 的 Web 多 profile 模式也会拒绝启动，因为内联认证会绕过每个 profile 自己的存储。
+
+## 安全提示
+
+<Callout type="warn" title="凭据文件按 bearer 凭据对待">
+`storage_state.json` 和 `NOTEBOOKLM_AUTH_JSON` 都是 Google 账户的 bearer 凭据。请将文件权限设为 `0600`，不要提交到 Git、不要写入日志或错误报告，使用完毕后 `unset NOTEBOOKLM_AUTH_JSON`。
+</Callout>
+
+- master token 是**全账户、持久**凭据，修改密码不会使其失效，泄露后只能显式撤销。仅用于专用/一次性账户，并保持 `0600`。
+- `NOTEBOOKLM_AUTH_JSON` 只是环境变量，不会被写入磁盘；但子进程会继承它，任务结束后应主动清除。
+- REST 服务器的 `NOTEBOOKLM_SERVER_TOKEN` 是访问所有已配置 profile 的唯一屏障；默认只监听 `127.0.0.1`，除非位于可信反向代理之后，否则不要设置 `NOTEBOOKLM_SERVER_ALLOW_EXTERNAL_BIND=1`。
+- MCP HTTP 传输同理，非回环绑定需要显式允许，并应置于可信代理之后。
+- 不要把 `browser_profile/`、`master_token.json` 或 `storage_state.json` 烘焙进容器镜像层。
+
+<Cards>
+  <Card title="安装" href="/docs/getting-started/installation">
+    六类安装路径、extras 矩阵与首次登录。
+  </Card>
+  <Card title="故障排除" href="/docs/troubleshooting">
+    登录失败、Cookie 过期与平台问题的处理方式。
+  </Card>
+</Cards>

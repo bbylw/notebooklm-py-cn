@@ -1,0 +1,339 @@
+---
+title: 数据类型、枚举与异常
+description: Python API 返回的核心数据模型、枚举取值、异常层级、并发契约与版本稳定性。
+---
+
+所有公开数据类型都可以从 `notebooklm` 或 `notebooklm.types` 导入。时间字段为带时区的 UTC `datetime`；未知或响应未声明的字段通常为 `None`。
+
+## 核心数据模型
+
+### Notebook
+
+```python
+@dataclass
+class Notebook:
+    id: str
+    title: str
+    created_at: Optional[datetime]
+    sources_count: int
+    is_owner: bool
+    modified_at: Optional[datetime]      # 已弃用，请使用 last_viewed_at
+    role: Optional[SharePermission]      # OWNER / EDITOR / VIEWER
+    last_viewed_at: Optional[datetime]   # 当前账户最后一次打开的时间
+    emoji: Optional[str]
+    premium_features: Optional[PremiumFeatureInfo]
+    chat_sessions: list[ChatSession]     # 仅 create() 填充
+    chat_settings: Optional[ChatSettings]
+```
+
+`last_viewed_at` 不是修改时间；`GET_NOTEBOOK` 会写入该字段，因此 `notebooks.get()` 会改变“最近查看”排序。`chat_settings` 仅在 `get()` 时填充，`list()` 中为 `None`。
+
+### Source
+
+```python
+@dataclass
+class Source:
+    id: str
+    title: Optional[str]
+    url: Optional[str]
+    created_at: Optional[datetime]
+    status: SourceStatus
+    drive_document_id: Optional[str]
+    drive_status: Optional[DriveSourceStatus]
+    download_url: Optional[str]
+    viewer_url: Optional[str]
+    content_mime: Optional[str]
+    word_count: Optional[int]
+    revision_id: Optional[str]
+    revision_timestamp: Optional[datetime]
+    last_modified_at: Optional[datetime]
+```
+
+常用属性：
+
+| 属性 | 含义 |
+| --- | --- |
+| `kind` | 返回 `SourceType` 枚举，可同时做枚举与字符串比较 |
+| `is_ready` | `status == SourceStatus.READY` |
+| `is_processing` | `status == SourceStatus.PROCESSING` |
+| `is_error` | `status == SourceStatus.ERROR` |
+| `is_drive_degraded` | `drive_status` 为 `INACCESSIBLE` / `SYNCING` / `DELETED` / `GEN_AI_ACCESS_DENIED` |
+
+`status` 描述 NotebookLM 自身的摄取流程；Drive 文件被删除或失去访问权限后，`status` 仍可能是 `READY`。判断 Drive 侧健康请同时检查 `drive_status` / `is_drive_degraded`，不要把它折叠进 `is_ready`。
+
+### Artifact
+
+```python
+@dataclass
+class Artifact:
+    id: str
+    title: str
+    _artifact_type: int
+    status: int
+    created_at: Optional[datetime]
+    url: Optional[str]
+    _variant: int | None
+    generation_prompt: str | None
+    media_urls: tuple[ArtifactMedia, ...]
+    duration_seconds: float | None
+    slides: tuple[ArtifactSlide, ...]
+    infographics: tuple[ArtifactInfographic, ...]
+    report_kind: str | None
+    source_ids: tuple[str, ...]
+    last_modified_at: datetime | None
+    etag: str | None
+    user_state: ArtifactUserState | None
+```
+
+`_artifact_type` 与 `_variant` 是私有字段，请通过 `kind`、`is_quiz`、`is_flashcards`、`report_subtype` 与 `report_format` 访问。`status` 的取值：
+
+| 代码 | `ArtifactStatus` | `status_str` | 含义 |
+| --- | --- | --- | --- |
+| 0 | `UNKNOWN` | `"unknown"` | 未设置或无法识别 |
+| 1 | `PENDING` | `"pending"` | 已排队，worker 尚未开始 |
+| 2 | `PROCESSING` | `"in_progress"` | 正在生成 |
+| 3 | `COMPLETED` | `"completed"` | 可下载或使用 |
+| 4 | `FAILED` | `"failed"` | 生成失败 |
+| 5 | `SUGGESTED` | `"suggested"` | 建议行，不是真实产物 |
+| 6 | `PENDING_REVIEW` | `"pending_review"` | 语义未确认的后端状态 |
+| 7 | `SCHEDULED` | `"scheduled"` | 已延迟排队 |
+
+### GenerationStatus
+
+```python
+@dataclass
+class GenerationStatus:
+    task_id: str
+    status: GenerationState
+    url: str | None = None
+    error: str | None = None
+    error_code: str | None = None
+    metadata: dict[str, Any] | None = None
+```
+
+`status` 是 `GenerationState(str, Enum)`，因此 `status == "completed"` 等字符串比较仍然有效。判定谓词包括 `is_complete`、`is_failed`、`is_in_progress`、`is_pending`、`is_scheduled`、`is_not_found`、`is_removed` 与 `is_rate_limited`。`is_terminal` 仅在 `COMPLETED`、`FAILED`、`REMOVED` 时为真；`NOT_FOUND` 仍表示继续等待。
+
+`url` 对媒体类型（音频、视频、信息图、幻灯片 PDF）在服务端报告资源就绪后填充。需要可编辑的 PowerPoint 时，使用 `download_slide_deck(..., output_format="pptx")`。
+
+### AskResult
+
+```python
+@dataclass
+class AskResult:
+    answer: str
+    conversation_id: str
+    turn_number: int
+    is_follow_up: bool
+    references: list[ChatReference]
+    raw_response: str
+    answer_document: StructuredDocument
+    turn_key: ConversationTurnKey | None
+    next_steps: list[NextStepSuggestion]
+```
+
+`references` 中的 `ChatReference` 主要字段：
+
+```python
+@dataclass
+class ChatReference:
+    source_id: str
+    citation_number: int | None
+    cited_text: str | None
+    start_char: int | None
+    end_char: int | None
+    chunk_id: str | None
+    passage_id: str | None
+    answer_start_char: int | None      # 已弃用，等同 fragment_start_char
+    answer_end_char: int | None        # 已弃用，等同 fragment_end_char
+    score: float | None
+    fragment_start_char: int | None
+    fragment_end_char: int | None
+    answer_anchor_start: int | None
+    answer_anchor_end: int | None
+```
+
+`start_char` / `end_char` 是**来源文档**中的偏移，应对 `SourceFulltext.document.slice(...)` 使用；`answer_anchor_*` 是**答案文档**中的位置，应对 `AskResult.answer_document.slice(...)` 使用。不要用它们索引 `answer` 或 `content`。
+
+### Note、Label 与 Collection
+
+```python
+@dataclass
+class Note:
+    id: str
+    notebook_id: str
+    title: str
+    content: str
+    created_at: datetime | None = None
+
+
+@dataclass
+class Label:
+    id: str
+    name: str
+    notebook_id: Optional[str] = None
+    emoji: Optional[str] = None
+    source_ids: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Collection:
+    id: str
+    name: str
+    emoji: str | None = None
+    notebook_ids: list[str] = field(default_factory=list)
+```
+
+`Label` 描述笔记本内的来源成员关系；`Collection` 描述账户级的笔记本成员关系。两者都是多对多，且被分组对象本身不保存反向引用。
+
+### ShareStatus 与 SharedUser
+
+```python
+@dataclass
+class ShareStatus:
+    notebook_id: str
+    is_public: bool
+    access: ShareAccess
+    view_level: ShareViewLevel
+    shared_users: list[SharedUser]
+    share_url: str | None
+    max_individuals_share_limit: int | None
+    is_public_sharing_allowed: bool | None
+
+
+@dataclass
+class SharedUser:
+    email: str
+    permission: SharePermission
+    display_name: str | None
+    avatar_url: str | None
+```
+
+`is_public_sharing_allowed` 是三态：`None` 表示后端没有声明，`False` 才是明确禁止。判断时使用 `is_public_sharing_denied`，不要写 `not status.is_public_sharing_allowed`，否则会把“未知”误判为“禁止”。
+
+### 其他常用类型
+
+| 类型 | 关键字段 |
+| --- | --- |
+| `SourceGuide` | `summary: str`、`keywords: tuple[str, ...]` |
+| `RelevantChunk` | `source_id`、`text`、`rank`、`start`、`end` |
+| `SourceFulltext` | `source_id`、`title`、`content`、`url`、`char_count`、`document` |
+| `AccountLimits` | `notebook_limit`、`source_limit`、`tier`、`raw_limits` |
+| `UserSettings` | `limits: AccountLimits`、`output_language: str \| None` |
+| `UsageSummary` | `status`、`windows`、`actions`、`active_window`、`is_exhausted` |
+| `MindMap` | `id`、`notebook_id`、`title`、`kind`、`created_at`、`tree` |
+
+`SourceFulltext.content` 是用换行拼接的旧版扁平文本；`document` 是同一响应的结构化解析，`rendered_content` 是可读渲染。引用偏移量应使用 `document.slice()`，因为后端偏移以 UTF-16 代码单元计，而 Python 按码点索引。
+
+## 枚举
+
+以下枚举均从 `notebooklm` 导入，名称为类名，成员与取值以表格列出。
+
+### 音频与视频
+
+| 枚举 | 成员 |
+| --- | --- |
+| `AudioFormat` | `DEEP_DIVE=1`、`BRIEF=2`、`CRITIQUE=3`、`DEBATE=4` |
+| `AudioLength` | `SHORT=1`、`DEFAULT=2`、`LONG=3` |
+| `VideoFormat` | `EXPLAINER=1`、`BRIEF=2`、`CINEMATIC=3`、`SHORT=4` |
+| `VideoStyle` | `AUTO_SELECT=1`、`CUSTOM=0`、`CLASSIC=2`、`WHITEBOARD=3`、`KAWAII=9`、`ANIME=7`、`WATERCOLOR=6`、`RETRO_PRINT=8`、`HERITAGE=4`、`PAPER_CRAFT=5` |
+
+### 测验、闪卡与报告
+
+| 枚举 | 成员 |
+| --- | --- |
+| `QuizQuantity` | `FEWER=1`、`STANDARD=2`、`MORE=3` |
+| `QuizDifficulty` | `EASY=1`、`MEDIUM=2`、`HARD=3` |
+| `QuizQuestionType` | `FILL_IN_THE_BLANK=1`、`MULTIPLE_CHOICE=2`、`MULTIPLE_SELECT=3`、`SHORT_ANSWER=4` |
+| `ReportFormat` | `BRIEFING_DOC="briefing_doc"`、`STUDY_GUIDE="study_guide"`、`BLOG_POST="blog_post"`、`CONCEPT_EXPLANATION="concept_explanation"`、`CUSTOM="custom"` |
+
+`CONCEPT_EXPLANATION` 在 Web 生成路径仍会被拒绝，Android 生成使用经过实时验证的灵活报告预设。
+
+### 信息图与幻灯片
+
+| 枚举 | 成员 |
+| --- | --- |
+| `InfographicOrientation` | `LANDSCAPE=1`、`PORTRAIT=2`、`SQUARE=3` |
+| `InfographicDetail` | `CONCISE=1`、`STANDARD=2`、`DETAILED=3` |
+| `SlideDeckFormat` | `DETAILED_DECK=1`、`PRESENTER_SLIDES=2` |
+| `SlideDeckLength` | `DEFAULT=1`、`SHORT=2` |
+
+### 来源、产物与思维导图
+
+| 枚举 | 成员 |
+| --- | --- |
+| `SourceStatus` | `UNKNOWN=-1`、`PROCESSING=1`、`READY=2`、`ERROR=3`、`PREPARING=5` |
+| `SourceType` | `GOOGLE_DOCS="google_docs"`、`GOOGLE_SLIDES="google_slides"`、`GOOGLE_SPREADSHEET="google_spreadsheet"`、`PDF="pdf"`、`PASTED_TEXT="pasted_text"`、`WEB_PAGE="web_page"`、`GOOGLE_DRIVE_AUDIO="google_drive_audio"`、`GOOGLE_DRIVE_VIDEO="google_drive_video"`、`YOUTUBE="youtube"`、`MARKDOWN="markdown"`、`DOCX="docx"`、`POWERPOINT="powerpoint"`、`CSV="csv"`、`EPUB="epub"`、`IMAGE="image"`、`MEDIA="media"`、`UNKNOWN="unknown"` |
+| `ArtifactType` | `AUDIO="audio"`、`VIDEO="video"`、`REPORT="report"`、`QUIZ="quiz"`、`FLASHCARDS="flashcards"`、`MIND_MAP="mind_map"`、`INFOGRAPHIC="infographic"`、`SLIDE_DECK="slide_deck"`、`DATA_TABLE="data_table"`、`FANTASY_MAP="fantasy_map"`、`FILE="file"`、`UNKNOWN="unknown"` |
+| `MindMapKind` | `NOTE_BACKED="note_backed"`、`INTERACTIVE="interactive"` |
+
+`SourceType` 与 `ArtifactType` 都是 `str` 枚举，因此 `source.kind == "pdf"` 与 `source.kind == SourceType.PDF` 都成立。
+
+### 生成状态与分享
+
+| 枚举 | 成员 |
+| --- | --- |
+| `GenerationState` | `PENDING="pending"`、`IN_PROGRESS="in_progress"`、`COMPLETED="completed"`、`FAILED="failed"`、`NOT_FOUND="not_found"`、`UNKNOWN="unknown"`、`SUGGESTED="suggested"`、`PENDING_REVIEW="pending_review"`、`SCHEDULED="scheduled"`、`REMOVED="removed"` |
+| `ExportType` | `DOCS=1`、`SHEETS=2` |
+| `ShareAccess` | `RESTRICTED=0`、`ANYONE_WITH_LINK=1` |
+| `ShareViewLevel` | `FULL_NOTEBOOK=0`、`CHAT_ONLY=1` |
+| `SharePermission` | `OWNER=1`、`EDITOR=2`、`VIEWER=3` |
+
+### 对话配置
+
+| 枚举 | 成员 |
+| --- | --- |
+| `ChatGoal` | `DEFAULT=1`、`CUSTOM=2`、`LEARNING_GUIDE=3` |
+| `ChatResponseLength` | `DEFAULT=1`、`LONGER=4`、`SHORTER=5` |
+
+### 后端选择
+
+后端的 Python 类型是字符串字面量 `Literal["web", "android"]`，不是枚举：`from_storage(backend=...)`、`NotebookLMClient(..., backend=...)` 与 `NOTEBOOKLM_BACKEND` 都只接受 `"web"` 或 `"android"`。`client.backends` 返回命名空间到实际后端的映射。
+
+### Android Live Voice
+
+`client.live.connect(notebook_id, ...)` 仅支持 Android 后端，打开笔记本绑定的双向音频会话；调用方负责麦克风采集、播放、编解码与重采样。事件包括 `LiveAudio`、`LiveTranscript` 与 `LiveInterrupted`，文本事件是对应片段的完整替换而非追加。Web 后端会立即拒绝该调用，自动重连未启用。详见[Android 后端](/docs/guides/android)。
+
+## 异常层级
+
+| 异常 | 直接基类 |
+| --- | --- |
+| `NotebookLMError` | `Exception` |
+| `RPCError` / `NetworkError` / `NotFoundError` | `NotebookLMError` |
+| `WaitTimeoutError` | `NotebookLMError`、`TimeoutError` |
+| `OperationTimeoutError` | `WaitTimeoutError` |
+| `NotebookError`、`ChatError`、`SourceError`、`ArtifactError`、`ResearchError`、`NoteError`、`MindMapError`、`LabelError`、`CollectionError` | `NotebookLMError` |
+| `NotebookNotFoundError`、`SourceNotFoundError`、`ArtifactNotFoundError`、`NoteNotFoundError`、`MindMapNotFoundError`、`LabelNotFoundError`、`CollectionNotFoundError` | `NotFoundError`、`RPCError`、对应领域基类 |
+| `SourceTimeoutError`、`ArtifactTimeoutError`、`ResearchTimeoutError` | `WaitTimeoutError`、对应领域基类 |
+| `ArtifactPendingTimeoutError`、`ArtifactInProgressTimeoutError` | `ArtifactTimeoutError` |
+| `ArtifactFeatureUnavailableError` | `RPCError`、`ArtifactError` |
+| `SourceProcessingError`、`ArtifactNotReadyError`、`ArtifactParseError`、`ArtifactDownloadError`、`AmbiguousResearchTaskError`、`SourceAddError` | 对应领域基类 |
+| `AuthError`、`RateLimitError`、`ServerError`、`DecodingError` | `RPCError` |
+| `UnsupportedOperationError` | `ConfigurationError` |
+
+`SourceTimeoutError`、`ArtifactTimeoutError`、`ResearchTimeoutError` 都继承 `WaitTimeoutError`，因此 `except TimeoutError` 与 `except WaitTimeoutError` 都能捕获。`ArtifactPendingTimeoutError` 与 `ArtifactInProgressTimeoutError` 进一步区分排队超时与生成超时。
+
+`NotFoundError`、`RPCError` 与领域基类是多继承关系：例如 `SourceNotFoundError` 可被 `except NotFoundError`、`except RPCError` 或 `except SourceError` 捕获。编写多个 `except` 时，把更具体的异常放在前面。
+
+## 并发契约
+
+- **单事件循环内可重入**：可在同一客户端上并发 `await` 多个操作，包括 `asyncio.gather` 与 `asyncio.TaskGroup`。
+- **不是线程安全的**：不要跨线程或跨事件循环共享实例；每个事件循环创建一个客户端，否则会在已认证的 POST 热路径上抛出 `RuntimeError`。
+- **共享轮询**：对同一个 `(notebook_id, task_id)` 的多个 `wait_for_completion()` 会共享一个轮询循环，第一个调用者是 leader。follower 不再重复请求，leader 的 `initial_interval` / `timeout` 生效。
+- **取消语义**：取消只让被取消的调用者收到 `CancelledError`，共享轮询继续运行，其他等待者仍能拿到结果。只有 `client.operation()` 自身的截止时间会转换为 `OperationTimeoutError`；调用方取消、`TaskGroup` 取消与过期 epoch 取消保持为 `CancelledError`。
+- **Live Voice**：每个客户端同时只能有一个会话、一个事件消费者与一个进行中的音频写入；并发写入或消费会抛出 `RuntimeError`。
+
+完整保证与非保证见[并发契约](/docs/python-api/index#并发模型)。
+
+## 版本稳定性
+
+本库遵循语义化版本，并针对未公开接口做了调整：
+
+| 变更 | 版本位 |
+| --- | --- |
+| Google 更改 RPC ID 或常规缺陷修复 | PATCH |
+| 向后兼容的新功能 | MINOR |
+| 公开 API 破坏性变更 | MAJOR |
+
+当前处于 `0.x`：MINOR 版本（例如 `0.8.0 → 0.9.0`）**可能移除**此前已弃用的公开 API。移除前至少会有一个 MINOR 版本发出 `DeprecationWarning`。`__all__` 中的公开 API 在同一大版本内保持稳定；到达 `1.0.0` 后，破坏性变更才需要 MAJOR 升级。
+
+Google 可以随时更改底层接口，本库不提供来自 Google 的稳定性保证、弃用通知或 SLA。升级前请阅读发行说明与弃用清单，并在测试中固定版本。

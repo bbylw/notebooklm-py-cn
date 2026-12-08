@@ -1,0 +1,249 @@
+---
+title: 快速开始
+description: 用五分钟完成登录、创建笔记本、添加来源、提问、生成内容与下载产物，并通过 Python API 与 Agent 技能接入。
+---
+
+import { Steps, Step } from 'fumadocs-ui/components/steps';
+
+本页假设你已经完成安装。如果还没有，请先阅读[安装指南](/docs/getting-started/installation)。
+
+## CLI：五分钟流程
+
+<Steps>
+<Step>
+### 安装 CLI
+
+```bash
+uv tool install "notebooklm-py[browser]"
+# 或
+pipx install "notebooklm-py[browser]"
+```
+
+`browser` extra 提供交互式登录所需的 Playwright。首次登录会自动下载 Chromium（约 170 MB）。
+</Step>
+
+<Step>
+### 登录 Google 账户
+
+```bash
+notebooklm login
+```
+
+浏览器打开后完成 Google 登录，CLI 会自动检测跳转并保存会话，无需在终端按键。组织要求 Edge SSO 时改用：
+
+```bash
+notebooklm login --browser msedge
+```
+
+Cookie 保存在 `~/.notebooklm/profiles/default/storage_state.json`。验证登录状态：
+
+```bash
+notebooklm auth check --test
+```
+</Step>
+
+<Step>
+### 创建并选中笔记本
+
+```bash
+notebooklm create "我的研究"
+notebooklm use <notebook_id>
+```
+
+`create` 会输出新笔记本 ID。`use` 将其写入当前 profile 的上下文，之后的命令无需重复传 `-n/--notebook`。也可以随时显式指定：
+
+```bash
+notebooklm list --json
+notebooklm -n <notebook_id> metadata --json
+```
+</Step>
+
+<Step>
+### 添加来源
+
+```bash
+notebooklm source add "https://en.wikipedia.org/wiki/Artificial_intelligence"
+notebooklm source add "./paper.pdf"
+```
+
+支持 URL、YouTube、PDF、文本、Markdown、Word、EPUB、音频、视频、图片、Google Drive 以及粘贴文本。
+
+```bash
+notebooklm source list
+notebooklm source add-research "AI agents" --mode deep --import-all
+```
+</Step>
+
+<Step>
+### 基于来源提问
+
+```bash
+notebooklm ask "主要主题是什么？"
+```
+
+答案会附带来源引用。问题较长时可从文件读取：
+
+```bash
+notebooklm ask --prompt-file ./long_question.txt
+```
+
+需要保留问答记录时，可将其保存为笔记：
+
+```bash
+notebooklm ask "总结关键结论" --save-as-note
+```
+</Step>
+
+<Step>
+### 生成内容
+
+```bash
+notebooklm generate audio "make it engaging" --wait
+notebooklm generate quiz --difficulty hard
+notebooklm generate flashcards --quantity more
+notebooklm generate slide-deck
+notebooklm generate mind-map
+notebooklm generate data-table "compare key concepts"
+```
+
+`--wait` 会阻塞直到生成完成；不加时命令立即返回，可稍后用 `notebooklm artifact list` 或 `notebooklm artifact poll` 查看状态。可用 `--prompt-file` 传递较长的生成指令。
+</Step>
+
+<Step>
+### 下载产物
+
+```bash
+notebooklm download audio ./podcast.m4a
+notebooklm download video ./overview.mp4
+notebooklm download quiz --format markdown ./quiz.md
+notebooklm download flashcards --format json ./cards.json
+notebooklm download slide-deck ./slides.pdf
+notebooklm download infographic ./infographic.png
+notebooklm download mind-map ./mindmap.json
+notebooklm download data-table ./data.csv
+```
+
+一次下载同类型的全部产物：
+
+```bash
+notebooklm download audio --all
+```
+</Step>
+
+<Step>
+### 检查环境
+
+```bash
+notebooklm --version
+notebooklm doctor
+notebooklm auth check --test --json
+notebooklm list --json
+```
+
+`auth check --test --json` 期望返回 `"status": "ok"` 且 `"checks.token_fetch": true`。`doctor` 只检查本地目录与凭据结构，不联网。
+</Step>
+</Steps>
+
+## 常用补充命令
+
+```bash
+notebooklm status --paths          # 查看当前 profile 使用的配置路径
+notebooklm metadata --json         # 导出笔记本元数据与来源
+notebooklm usage                   # 查看账户计算配额与重置时间
+notebooklm auth refresh --quiet    # 为 cron / systemd 做一次 Cookie 保活
+notebooklm profile list            # 列出所有 Google 账户 profile
+```
+
+## Python：五分钟异步示例
+
+先安装库并准备认证文件（在任意有浏览器的机器上执行一次 `notebooklm login`，再把 `storage_state.json` 复制到运行环境）：
+
+```bash
+uv add notebooklm-py
+```
+
+```python
+import asyncio
+
+from notebooklm import NotebookLMClient, MindMapKind
+
+
+async def main():
+    # 使用默认 profile 的 storage_state.json
+    async with NotebookLMClient.from_storage() as client:
+        # 创建笔记本并添加来源
+        nb = await client.notebooks.create("研究")
+        await client.sources.add_url(nb.id, "https://example.com", wait=True)
+
+        # 基于来源提问
+        result = await client.chat.ask(nb.id, "总结一下")
+        print(result.answer)
+
+        # 生成音频并等待完成
+        status = await client.artifacts.generate_audio(
+            nb.id, instructions="make it fun"
+        )
+        await client.artifacts.wait_for_completion(nb.id, status.task_id)
+        await client.artifacts.download_audio(nb.id, "podcast.m4a")
+
+        # 生成测验并下载为 JSON
+        status = await client.artifacts.generate_quiz(nb.id)
+        await client.artifacts.wait_for_completion(nb.id, status.task_id)
+        await client.artifacts.download_quiz(
+            nb.id, "quiz.json", output_format="json"
+        )
+
+        # 生成交互式思维导图并导出 JSON
+        mm = await client.mind_maps.generate(nb.id, kind=MindMapKind.INTERACTIVE)
+        await client.artifacts.download_mind_map(nb.id, "mindmap.json", mm.id)
+
+
+asyncio.run(main())
+```
+
+要点：
+
+- `NotebookLMClient.from_storage()` 返回异步上下文管理器，直接用于 `async with`，不需要额外 `await`。
+- 所有业务方法都是异步的；忘记 `await` 会得到协程对象而不是结果。
+- `sources.add_url(..., wait=True)` 会等待来源处理完成；不等待时后续提问可能看不到新来源。
+- 生成类接口返回带 `task_id` 的状态对象，需调用 `wait_for_completion` 后再下载。
+- 其他 profile 可通过 `from_storage(profile="work")` 指定；认证也可用 `NOTEBOOKLM_AUTH_JSON` 内联注入。
+
+## 安装 Agent 技能
+
+Agent 技能与 Python 包分开安装。Claude Code 等工具可直接注册：
+
+```bash
+notebooklm skill install
+```
+
+该命令会写入 `~/.claude/skills/notebooklm/SKILL.md` 和 `~/.agents/skills/notebooklm/SKILL.md`。也可通过开放技能生态从 GitHub 获取：
+
+```bash
+npx skills add teng-lin/notebooklm-py
+```
+
+检查安装状态：
+
+```bash
+notebooklm skill status
+```
+
+安装后可直接用自然语言驱动，例如「创建一个关于量子计算的播客」「把测验下载为 Markdown」。MCP 客户端接入方式见 [MCP 指南](/docs/guides/mcp)。
+
+## 下一步
+
+<Cards>
+  <Card title="CLI 参考" href="/docs/cli">
+    完整的命令、选项、退出码与输出格式。
+  </Card>
+  <Card title="Python API" href="/docs/python-api">
+    笔记本、来源、对话、产物与类型定义。
+  </Card>
+  <Card title="配置" href="/docs/configuration">
+    profile、语言、环境变量、超时与并发。
+  </Card>
+  <Card title="MCP 指南" href="/docs/guides/mcp">
+    把 NotebookLM 接入 Claude Desktop、Codex 或远程连接器。
+  </Card>
+</Cards>
