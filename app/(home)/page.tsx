@@ -10,7 +10,6 @@ import {
   Download,
   FileText,
   Gauge,
-  Globe,
   Layers,
   Mic,
   Network,
@@ -140,14 +139,6 @@ const docsLinks = [
   { title: 'Python API', href: '/docs/python-api', icon: Code2, desc: '客户端、命名空间、数据模型与并发契约' },
   { title: 'MCP 服务器', href: '/docs/guides/mcp', icon: Network, desc: '本地 stdio、远程连接器与工具清单' },
   { title: '功能指南', href: '/docs/guides/sources', icon: BookOpen, desc: '来源、研究、生成、下载与分享实战' },
-];
-
-const docsNav = [
-  { label: '文档', href: '/docs' },
-  { label: '安装与认证', href: '/docs/getting-started/installation' },
-  { label: 'CLI 参考', href: '/docs/cli' },
-  { label: 'Python API', href: '/docs/python-api' },
-  { label: '故障排除', href: '/docs/troubleshooting' },
 ];
 
 function GithubMark({ className }: { className?: string }) {
@@ -613,77 +604,48 @@ export default function HomePage() {
             </a>
           </div>
 
-          <div className="grid grid-cols-2 gap-8 text-sm sm:gap-12">
-            <div>
-              <div className="text-xs font-semibold uppercase tracking-wider text-fd-foreground">
-                文档
-              </div>
-              <ul className="mt-3 space-y-2 text-xs text-fd-muted-foreground">
-                {docsNav.map((item) => (
-                  <li key={item.href}>
-                    <Link href={item.href} className="transition hover:text-fd-foreground">
-                      {item.label}
-                    </Link>
-                  </li>
-                ))}
-              </ul>
+          <div className="text-sm">
+            <div className="text-xs font-semibold uppercase tracking-wider text-fd-foreground">
+              资源
             </div>
-            <div>
-              <div className="text-xs font-semibold uppercase tracking-wider text-fd-foreground">
-                资源
-              </div>
-              <ul className="mt-3 space-y-2 text-xs text-fd-muted-foreground">
-                <li>
-                  <a
-                    href="https://pypi.org/project/notebooklm-py/"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="transition hover:text-fd-foreground"
-                  >
-                    PyPI
-                  </a>
-                </li>
-                <li>
-                  <a
-                    href={upstreamRepo}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="transition hover:text-fd-foreground"
-                  >
-                    上游仓库
-                  </a>
-                </li>
-                <li>
-                  <a
-                    href="https://github.com/bbylw/notebooklm-py-cn"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="transition hover:text-fd-foreground"
-                  >
-                    本站仓库
-                  </a>
-                </li>
-                <li>
-                  <a
-                    href="https://github.com/teng-lin/notebooklm-py/issues"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="transition hover:text-fd-foreground"
-                  >
-                    问题反馈
-                  </a>
-                </li>
-              </ul>
-            </div>
+            <ul className="mt-3 space-y-2 text-xs text-fd-muted-foreground">
+              <li>
+                <a
+                  href="https://pypi.org/project/notebooklm-py/"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="transition hover:text-fd-foreground"
+                >
+                  PyPI
+                </a>
+              </li>
+              <li>
+                <a
+                  href={upstreamRepo}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="transition hover:text-fd-foreground"
+                >
+                  GitHub
+                </a>
+              </li>
+              <li>
+                <a
+                  href="https://github.com/teng-lin/notebooklm-py/issues"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="transition hover:text-fd-foreground"
+                >
+                  问题反馈
+                </a>
+              </li>
+            </ul>
           </div>
         </div>
 
         <div className="border-t border-fd-border/60">
-          <div className="mx-auto flex w-full max-w-6xl flex-col gap-2 px-6 py-5 text-xs text-fd-muted-foreground sm:flex-row sm:items-center sm:justify-between">
+          <div className="mx-auto flex w-full max-w-6xl px-6 py-5 text-xs text-fd-muted-foreground">
             <span>© {new Date().getFullYear()} notebooklm-py-cn · 社区文档</span>
-            <span className="inline-flex items-center gap-1.5">
-              <Globe className="size-3.5" /> notebooklm.ndjp.net
-            </span>
           </div>
         </div>
       </footer>

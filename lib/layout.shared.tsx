@@ -1,6 +1,6 @@
 import type { BaseLayoutProps } from 'fumadocs-ui/layouts/shared';
 import Image from 'next/image';
-import { appName, gitConfig, upstreamRepo } from './shared';
+import { appName, gitConfig } from './shared';
 
 export function baseOptions(): BaseLayoutProps {
   return {
@@ -21,15 +21,9 @@ export function baseOptions(): BaseLayoutProps {
     },
     githubUrl: `https://github.com/${gitConfig.user}/${gitConfig.repo}`,
     links: [
-      { type: 'main', text: '文档', url: '/docs' },
-      { type: 'main', text: 'CLI 参考', url: '/docs/cli' },
-      { type: 'main', text: 'Python API', url: '/docs/python-api' },
-      {
-        type: 'main',
-        text: '上游源码',
-        url: upstreamRepo,
-        external: true,
-      },
+      { type: 'main', text: '文档', url: '/docs', active: 'url' },
+      { type: 'main', text: 'CLI 参考', url: '/docs/cli', active: 'nested-url' },
+      { type: 'main', text: 'Python API', url: '/docs/python-api', active: 'nested-url' },
     ],
   };
 }
