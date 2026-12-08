@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { BrandTopHandler } from '@/components/brand-top-handler';
 import { Provider } from '@/components/provider';
 import { appName, siteUrl } from '@/lib/shared';
 import './global.css';
@@ -47,6 +48,7 @@ export default function Layout({ children }: LayoutProps<'/'>) {
   return (
     <html lang="zh-CN" suppressHydrationWarning>
       <body className="flex min-h-screen flex-col antialiased">
+        <BrandTopHandler />
         <Provider>{children}</Provider>
       </body>
     </html>
