@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import {
   ArrowRight,
+  ArrowUpRight,
   BookOpen,
   Bot,
   Brain,
@@ -288,7 +289,7 @@ export default function HomePage() {
       </section>
 
       {/* ---------------- Features ---------------- */}
-      <section className="mx-auto w-full max-w-6xl px-6 py-20">
+      <section id="features" className="mx-auto w-full max-w-6xl scroll-mt-24 px-6 py-20">
         <div className="mx-auto max-w-2xl text-center">
           <div className="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-400">
             Capabilities
@@ -364,7 +365,7 @@ export default function HomePage() {
       </section>
 
       {/* ---------------- Quick start ---------------- */}
-      <section className="mx-auto w-full max-w-6xl px-6 py-20">
+      <section id="quickstart" className="mx-auto w-full max-w-6xl scroll-mt-24 px-6 py-20">
         <div className="grid gap-12 lg:grid-cols-[0.9fr_1.1fr] lg:items-center">
           <div>
             <div className="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-400">
@@ -464,7 +465,7 @@ export default function HomePage() {
       </section>
 
       {/* ---------------- Use cases ---------------- */}
-      <section className="border-y border-fd-border/70 bg-fd-card/20">
+      <section id="usecases" className="scroll-mt-24 border-y border-fd-border/70 bg-fd-card/20">
         <div className="mx-auto w-full max-w-6xl px-6 py-20">
           <div className="grid gap-10 lg:grid-cols-[0.8fr_1.2fr]">
             <div>
@@ -583,69 +584,81 @@ export default function HomePage() {
       </section>
 
       {/* ---------------- Footer ---------------- */}
-      <footer className="border-t border-fd-border/70 bg-fd-card/20">
-        <div className="mx-auto flex w-full max-w-6xl flex-col gap-8 px-6 py-12 sm:flex-row sm:items-start sm:justify-between">
-          <div className="max-w-sm">
-            <div className="flex items-center gap-2 text-sm font-semibold text-fd-foreground">
-              <img src="/logo.png" alt="" className="size-6 rounded-md" />
-              notebooklm-py 文档
-            </div>
-            <p className="mt-3 text-xs leading-relaxed text-fd-muted-foreground">
-              本站是社区维护的文档，内容跟随上游仓库更新。notebooklm-py
-              使用未公开的 Google API，请自行评估使用风险。
-            </p>
-            <a
-              href={`${upstreamRepo}`}
-              target="_blank"
-              rel="noreferrer"
-              className="mt-3 inline-flex items-center gap-1.5 text-xs text-fd-muted-foreground transition hover:text-fd-foreground"
-            >
-              <GithubMark className="size-3.5" /> teng-lin/notebooklm-py
-            </a>
-          </div>
+      <footer className="relative overflow-hidden border-t border-fd-border/70">
+        <div className="pointer-events-none absolute inset-0 -z-10">
+          <div className="hero-grid absolute inset-0 opacity-40" />
+          <div className="absolute -bottom-36 left-1/2 h-64 w-[720px] -translate-x-1/2 rounded-full bg-indigo-500/10 blur-[110px]" />
+        </div>
 
-          <div className="text-sm">
-            <div className="text-xs font-semibold uppercase tracking-wider text-fd-foreground">
-              资源
+        <div className="mx-auto w-full max-w-6xl px-6 pb-8 pt-16">
+          <div className="flex flex-col gap-10 sm:flex-row sm:items-start sm:justify-between">
+            <div className="max-w-sm">
+              <div className="flex items-center gap-3">
+                <span className="grid size-10 place-items-center rounded-xl border border-fd-border/80 bg-fd-card/70 shadow-sm">
+                  <img src="/logo.png" alt="" className="size-7 rounded-lg" />
+                </span>
+                <span className="flex flex-col">
+                  <span className="text-sm font-semibold tracking-tight text-fd-foreground">
+                    notebooklm-py
+                  </span>
+                  <span className="text-[11px] text-fd-muted-foreground">
+                    非官方 Python API 与 CLI
+                  </span>
+                </span>
+              </div>
+              <p className="mt-5 text-xs leading-relaxed text-fd-muted-foreground">
+                用代码驱动 NotebookLM：导入来源、深度研究、生成播客与视频，
+                并接入你的 Agent 工作流。
+              </p>
+              <div className="mt-5 inline-flex items-center gap-1.5 rounded-full border border-fd-border/60 bg-fd-card/40 px-2.5 py-1 text-[11px] text-fd-muted-foreground">
+                <span className="size-1.5 rounded-full bg-emerald-400" />
+                v0.8.7 · 与上游同步
+              </div>
             </div>
-            <ul className="mt-3 space-y-2 text-xs text-fd-muted-foreground">
-              <li>
-                <a
-                  href="https://pypi.org/project/notebooklm-py/"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="transition hover:text-fd-foreground"
-                >
-                  PyPI
-                </a>
-              </li>
-              <li>
+
+            <div className="flex flex-col gap-4 sm:items-end">
+              <span className="text-[10px] font-medium uppercase tracking-[0.2em] text-fd-muted-foreground/70">
+                链接
+              </span>
+              <div className="flex flex-wrap gap-2">
                 <a
                   href={upstreamRepo}
                   target="_blank"
                   rel="noreferrer"
-                  className="transition hover:text-fd-foreground"
+                  className="group inline-flex items-center gap-1.5 rounded-full bg-fd-foreground px-3.5 py-2 text-xs font-medium text-fd-background transition hover:opacity-90"
                 >
+                  <GithubMark className="size-3.5" />
                   GitHub
+                  <ArrowUpRight className="size-3.5 opacity-60 transition group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
                 </a>
-              </li>
-              <li>
+                <a
+                  href="https://pypi.org/project/notebooklm-py/"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center rounded-full border border-fd-border/70 bg-fd-card/40 px-3.5 py-2 text-xs text-fd-muted-foreground transition hover:border-fd-border hover:text-fd-foreground"
+                >
+                  PyPI
+                </a>
                 <a
                   href="https://github.com/teng-lin/notebooklm-py/issues"
                   target="_blank"
                   rel="noreferrer"
-                  className="transition hover:text-fd-foreground"
+                  className="inline-flex items-center rounded-full border border-fd-border/70 bg-fd-card/40 px-3.5 py-2 text-xs text-fd-muted-foreground transition hover:border-fd-border hover:text-fd-foreground"
                 >
                   问题反馈
                 </a>
-              </li>
-            </ul>
+              </div>
+              <p className="text-[11px] leading-relaxed text-fd-muted-foreground/70 sm:text-right">
+                使用未公开的 Google API，请自行评估风险。
+              </p>
+            </div>
           </div>
-        </div>
 
-        <div className="border-t border-fd-border/60">
-          <div className="mx-auto flex w-full max-w-6xl px-6 py-5 text-xs text-fd-muted-foreground">
-            <span>© {new Date().getFullYear()} notebooklm-py-cn · 社区文档</span>
+          <div className="mt-12 flex flex-col gap-3 border-t border-fd-border/60 pt-5 text-[11px] text-fd-muted-foreground sm:flex-row sm:items-center sm:justify-between">
+            <span>© {new Date().getFullYear()} notebooklm-py-cn</span>
+            <span className="inline-flex items-center gap-1.5">
+              <Shield className="size-3.5" /> 非官方项目，与 Google 无关
+            </span>
           </div>
         </div>
       </footer>
